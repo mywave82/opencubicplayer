@@ -3,6 +3,9 @@
 
 #include <stdio.h>
 
+/* Fast Tracker II supports up to 32 channels. The fileformat header supports up to 65536 channels. So we use a middle ground for the file-loader */
+#define XM_MAX_CHANNELS 256
+
 struct sampleinfo;
 
 enum
@@ -72,7 +75,7 @@ struct xmodule
 	uint16_t *patlens;
 	uint8_t (**patterns)[5];
 	uint16_t *orders;
-	uint8_t panpos[256];
+	uint8_t panpos[XM_MAX_CHANNELS];
 };
 
 struct xmpglobinfo

@@ -152,9 +152,9 @@ struct channel
 static int looping;
 static int looped;
 static int usersetpos;
-static struct channel channels[256];
+static struct channel channels[XM_MAX_CHANNELS];
 
-static uint8_t mutech[256];
+static uint8_t mutech[XM_MAX_CHANNELS];
 static uint8_t globalvol;
 static uint8_t globalfx;
 

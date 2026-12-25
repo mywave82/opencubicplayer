@@ -171,6 +171,20 @@ OCP_INTERNAL int xmpLoadModule (struct cpifaceSessionAPI_t *cpifaceSession, stru
 		return errFormMiss;
 	}
 
+	if (!head2.nchan)
+	{
+		cpifaceSession->cpiDebug (cpifaceSession, "[XM/XM] No channels\n");
+		FreeResources (&r, head2.ninst);
+		return errFormMiss;
+	}
+
+	if (head2.nchan > XM_MAX_CHANNELS)
+	{ /* we must enforce a limit, since panpos[] is fixed sized */
+		cpifaceSession->cpiDebug (cpifaceSession, "[XM/XM] Too many channels (%d)\n", (int)head2.nchan);
+		FreeResources (&r, head2.ninst);
+		return errFormStruc;
+	}
+
 	memcpy(m->name, head1.name, 20);
 	m->name[20]=0;
 
