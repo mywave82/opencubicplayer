@@ -171,9 +171,23 @@ OCP_INTERNAL int xmpLoadModule (struct cpifaceSessionAPI_t *cpifaceSession, stru
 		return errFormMiss;
 	}
 
+	if (!head2.nord)
+	{
+		cpifaceSession->cpiDebug (cpifaceSession, "[XM/XM] No orders\n");
+		FreeResources (&r, head2.ninst);
+		return errFormMiss;
+	}
+
 	if (!head2.nchan)
 	{
 		cpifaceSession->cpiDebug (cpifaceSession, "[XM/XM] No channels\n");
+		FreeResources (&r, head2.ninst);
+		return errFormMiss;
+	}
+
+	if (!head2.npat)
+	{
+		cpifaceSession->cpiDebug (cpifaceSession, "[XM/XM] No patterns\n");
 		FreeResources (&r, head2.ninst);
 		return errFormMiss;
 	}
