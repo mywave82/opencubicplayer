@@ -366,16 +366,14 @@ OCP_INTERNAL int it_load (struct cpifaceSessionAPI_t *cpifaceSession, struct it_
 		return errAllocMem;
 	}
 
+	/* A dummy pattern is placed after the patterns loaded from the file (npat is one larger the the file header npats) */
 	this->patlens[this->npat-1]=64;
-	this->patterns[this->npat-1]=malloc(sizeof(uint8_t)*64);
-
+	this->patterns[this->npat-1]=calloc(1, sizeof(uint8_t)*64);
 	if (!this->patterns[this->npat-1])
 	{
 		cpifaceSession->cpiDebug (cpifaceSession, "[IT] malloc(%d) failed #8\n", (int)(sizeof(uint8_t)*64));
 		return errAllocMem;
 	}
-
-	memset(this->patterns[this->npat-1], 0, 64);
 
 	maxchan=0;
 
@@ -391,7 +389,9 @@ OCP_INTERNAL int it_load (struct cpifaceSessionAPI_t *cpifaceSession, struct it_
 		uint8_t lastcmd[64]={0}; /* init values */
 		uint8_t lastdata[64]={0}; /* init values */
 		uint8_t *pp;
+		uint8_t *pend;
 		uint8_t *wp;
+		uint8_t *wend;
 
 		if (!patoff[k])
 		{
@@ -427,7 +427,7 @@ OCP_INTERNAL int it_load (struct cpifaceSessionAPI_t *cpifaceSession, struct it_
 			return errFileRead;
 		}
 		this->patlens[k]=patrows;
-		if (!(this->patterns[k]=malloc(sizeof(uint8_t)*((6*64+1)*this->patlens[k]))))
+		if (!(this->patterns[k]=malloc(sizeof(uint8_t)*((6*64+1)*this->patlens[k])))) /* 6 bytes per entry * 64 channels + END-marker) * number_of_rows */
 		{
 			free(patbuf);
 			cpifaceSession->cpiDebug (cpifaceSession, "[IT] malloc(%d) failed #11\n", (int)(sizeof(uint8_t)*((6*64+1)*this->patlens[k])));
@@ -435,40 +435,102 @@ OCP_INTERNAL int it_load (struct cpifaceSessionAPI_t *cpifaceSession, struct it_
 		}
 
 		pp=patbuf;
+		pend=patbuf+patlen;
 		wp=this->patterns[k];
-		for (i=0; i<this->patlens[k]; i++)
+		wend=this->patterns[k]+(6*64+1)*(size_t)this->patlens[k];
+		for (i=0; (i<this->patlens[k]); i++)
 		{
 			while (1)
 			{
-				int chvar=*pp++;
+				int chvar;
 				uint8_t chn;
 				int c;
 
+				if (pp>=pend)
+				{
+					free(patbuf);
+					cpifaceSession->cpiDebug (cpifaceSession, "[IT] pattern %d/%"PRIu16" row %d/%"PRIu16" did not contain END marker\n", k+1, hdr.npats, i+1, this->patlens[k]);
+					return errFormStruc;
+				}
+				chvar=*pp++;
 				if (!chvar)
+				{
+					/* END marker row */
 					break;
+				}
 				chn=(chvar-1)&63;
-				if (chvar&128)
+				if (chvar & 0x80)
+				{
+					if (pp>=pend)
+					{
+						free(patbuf);
+						cpifaceSession->cpiDebug (cpifaceSession, "[IT] pattern %d/%"PRIu16" row %d/%"PRIu16" ran out of data updating mask\n", k+1, hdr.npats, i+1, this->patlens[k]);
+						return errFormStruc;
+					}
 					lastmask[chn]=*pp++;
+				}
 				c=lastmask[chn];
 				if (!c)
+				{ /* no data for channel */
 					continue;
+				}
 				if (maxchan<=chn)
-					maxchan=chn+1;
-				if (c&1)
 				{
+					maxchan=chn+1;
+				}
+				if (c & 0x01)
+				{
+					if (pp>=pend)
+					{
+						free(patbuf);
+						cpifaceSession->cpiDebug (cpifaceSession, "[IT] pattern %d/%"PRIu16" row %d/%"PRIu16" ran out of data reading note\n", k+1, hdr.npats, i+1, this->patlens[k]);
+						return errFormStruc;
+					}
 					lastnote[chn]=(*pp<=IT_KEYTABS)?(*pp+1):*pp;
 					pp++;
 				}
-				if (c&2)
-					lastins[chn]=*pp++;
-				if (c&4)
+				if (c & 0x02)
 				{
+					if (pp>=pend)
+					{
+						free(patbuf);
+						cpifaceSession->cpiDebug (cpifaceSession, "[IT] pattern %d/%"PRIu16" row %d/%"PRIu16" ran out of data reading instrument\n", k+1, hdr.npats, i+1, this->patlens[k]);
+						return errFormStruc;
+					}
+					lastins[chn]=*pp++;
+				}
+				if (c & 0x04)
+				{
+					if (pp>=pend)
+					{
+						free(patbuf);
+						cpifaceSession->cpiDebug (cpifaceSession, "[IT] pattern %d/%"PRIu16" row %d/%"PRIu16" ran out of data reading volume/panning\n", k+1, hdr.npats, i+1, this->patlens[k]);
+						return errFormStruc;
+					}
 					lastvolpan[chn]=1+*pp++;
 				}
-				if (c&8)
+				if (c & 0x08)
 				{
+					if (pp>=pend)
+					{
+						free(patbuf);
+						cpifaceSession->cpiDebug (cpifaceSession, "[IT] pattern %d/%"PRIu16" row %d/%"PRIu16" ran out of data reading command\n", k+1, hdr.npats, i+1, this->patlens[k]);
+						return errFormStruc;
+					}
 					lastcmd[chn]=*pp++;
+					if (pp>=pend)
+					{
+						free(patbuf);
+						cpifaceSession->cpiDebug (cpifaceSession, "[IT] pattern %d/%"PRIu16" row %d/%"PRIu16" ran out of data reading data/parameter\n", k+1, hdr.npats, i+1, this->patlens[k]);
+						return errFormStruc;
+					}
 					lastdata[chn]=*pp++;
+				}
+				if (wend-wp<7)
+				{
+					free(patbuf);
+					cpifaceSession->cpiDebug (cpifaceSession, "[IT] pattern %d/%"PRIu16" contains more entries than a full pattern can hold\n", k+1, hdr.npats);
+					return errFormStruc;
 				}
 				*wp++=chn+1;
 				*wp++=(c&0x11)?lastnote[chn]:0;
@@ -477,19 +539,25 @@ OCP_INTERNAL int it_load (struct cpifaceSessionAPI_t *cpifaceSession, struct it_
 				*wp++=(c&0x88)?lastcmd[chn]:0;
 				*wp++=(c&0x88)?lastdata[chn]:0;
 			}
-			*wp++=0;
+
+			if (wp>=wend)
+			{ /* this code should not be reachable, due to the (wend-wp<7) compare earlier */
+				free(patbuf);
+				cpifaceSession->cpiDebug (cpifaceSession, "[IT] pattern %d/%"PRIu16" contains more entries than a full pattern can hold\n", k+1, hdr.npats);
+				return errFormStruc;
+			}
+			*wp++=0; /* terminate the row */
 		}
 		free(patbuf);
-		{
+		do {
 			void *new;
-			if (!(new=realloc(this->patterns[k], wp-this->patterns[k])))
+			if (!(new=realloc(this->patterns[k], wp - this->patterns[k])))
 			{
-				/* we loose the pointer for-ever here */
 				cpifaceSession->cpiDebug (cpifaceSession, "[IT] realloc(%d) failed #12\n", (int)(wp-this->patterns[k]));
 				return errAllocMem;
 			}
 			this->patterns[k]=(uint8_t *)new;
-		}
+		} while (0);
 	}
 
 	if (!maxchan)
