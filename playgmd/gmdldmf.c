@@ -342,10 +342,22 @@ OCP_INTERNAL int LoadDMF (struct cpifaceSessionAPI_t *cpifaceSession, struct gmd
 		patnum = 0;
 		cpifaceSession->cpiDebug (cpifaceSession, "[GMD/DMF] warning, read failed #15\n");
 	}
+	if (!patnum)
+	{
+		cpifaceSession->cpiDebug (cpifaceSession, "[GMD/DMF] No patterns\n");
+		retval = errFormMiss;
+		goto safeout;
+	}
 	if (ocpfilehandle_read_uint8 (file, &chnnum))
 	{
 		chnnum = 0;
 		cpifaceSession->cpiDebug (cpifaceSession, "[GMD/DMF] warning, read failed #16\n");
+	}
+	if (!chnnum)
+	{
+		cpifaceSession->cpiDebug (cpifaceSession, "[GMD/DMF] No channels\n");
+		retval = errFormMiss;
+		goto safeout;
 	}
 	m->channum=chnnum;
 
@@ -385,7 +397,13 @@ OCP_INTERNAL int LoadDMF (struct cpifaceSessionAPI_t *cpifaceSession, struct gmd
 	nordnum=0;
 	for (i=0; i<ordnum; i++)
 	{
-		uint16_t ticks = uint16_little(*(uint16_t *)((patadr[orders[i]])+2));
+		uint16_t ticks;
+		if (orders[i] >= patnum)
+		{
+			cpifaceSession->cpiDebug (cpifaceSession, "[GMD/DMF] warning, order %d refers to pattern %"PRIu16" but there are only %"PRIu16"\n", i, orders[i], patnum);
+			orders[i] = 0;
+		}
+		ticks = uint16_little(*(uint16_t *)((patadr[orders[i]])+2));
 		if (ticks > 512)
 		{
 			cpifaceSession->cpiDebug (cpifaceSession, "[GMD/DMF] Pattern %d has more than 512 ticks (%"PRIu16")\n", i, ticks);
@@ -789,6 +807,11 @@ OCP_INTERNAL int LoadDMF (struct cpifaceSessionAPI_t *cpifaceSession, struct gmd
 		{
 			instnum = 0;
 			cpifaceSession->cpiDebug (cpifaceSession, "[GMD/DMF] warning, read failed #19\n");
+		}
+		if (!instnum)
+		{
+			cpifaceSession->cpiDebug (cpifaceSession, "[GMD/DMF] No instruments/samples\n");
+			return errFormMiss;
 		}
 		m->modsampnum=m->sampnum=m->instnum = instnum;
 	}
