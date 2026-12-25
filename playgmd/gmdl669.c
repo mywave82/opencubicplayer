@@ -93,22 +93,56 @@ OCP_INTERNAL int Load669 (struct cpifaceSessionAPI_t *cpifaceSession, struct gmd
 	m->options=0;
 	m->loopord=hdr.loop;
 
-	m->patnum=0x80;
-	for (t=0x7F; (signed)t>=0; t--)
+	if (!hdr.insnum)
 	{
-		if (hdr.orders[t]<hdr.patnum)
-			break;
-		m->patnum--;
+		cpifaceSession->cpiDebug (cpifaceSession, "[GMD/669] no samples/instruments\n");
+		return errFormMiss;
 	}
-	if (!m->patnum)
+	if (hdr.insnum > 64)
+	{
+		cpifaceSession->cpiDebug (cpifaceSession, "[GMD/669] %d samples/instruments are stored in the file, which is more than the allowed 64\n", hdr.insnum);
+		return errFormStruc;
+	}
+
+	if (!hdr.patnum)
 	{
 		cpifaceSession->cpiDebug (cpifaceSession, "[GMD/669] no patterns\n");
 		return errFormMiss;
 	}
+	if (hdr.patnum > 128)
+	{
+		cpifaceSession->cpiDebug (cpifaceSession, "[GMD/669] %d patterns are stored in the file, which is more than the allowed 128\n", hdr.patnum);
+		return errFormStruc;
+	}
+
+	m->patnum = 0;
+	for (t = 0; t < 0x80; t++)
+	{
+		if (hdr.orders[t] < hdr.patnum)
+		{
+			m->patnum = t + 1;
+		} else {
+			break;
+		}
+	}
+	if (!m->patnum)
+	{
+		cpifaceSession->cpiDebug (cpifaceSession, "[GMD/669] no orders\n");
+		return errFormMiss;
+	}
 	m->ordnum=m->patnum;
 	m->endord=m->patnum;
-
 	m->tracknum=m->patnum*9;
+
+	for (t=0; t < 0x80; t++)
+	{
+		/* a 669 file stores 64 rows per pattern, so a break location beyond this is invalid */
+		if (hdr.patlen[t]>63)
+		{
+			cpifaceSession->cpiDebug (cpifaceSession, "[GMD/669] warning: pattern %d has more than 64 rows (break location set to %d)\n", t, hdr.patlen[t]);
+			hdr.patlen[t] = 63;
+		}
+	}
 
 	m->message=malloc(sizeof(char *)*4);
 	if (!mpAllocInstruments(m, m->instnum)||!mpAllocTracks(m, m->tracknum)||!mpAllocPatterns(m, m->patnum)||!mpAllocSamples(m, m->sampnum)||!mpAllocModSamples(m, m->modsampnum)||!m->message||!mpAllocOrders(m, m->ordnum))
@@ -192,6 +226,17 @@ OCP_INTERNAL int Load669 (struct cpifaceSessionAPI_t *cpifaceSession, struct gmd
 		return errAllocMem;
 
 	temptrack=malloc(sizeof(uint8_t)*2000);
+	/* Max usage:
+	 *
+	 * Normal channel in a pattern:
+	 *    64 rows * (2 for row start + 5 for note/ins/vol/pan + 2 other commands) = 576 bytes
+	 *
+	 * Global commands in a pattern:
+	 *    Initial speed adds 2 bytes for the first row
+	 *    Initial tempo adds 2 bytes for the first row
+	 *    64 rows * (2 for row start + 8 channels * (2 bytes for tempo command)) = 1152 bytes
+	 *    Grand total: 1154 bytes
+	 */
 	if (!temptrack)
 	{
 		free(buffer);
