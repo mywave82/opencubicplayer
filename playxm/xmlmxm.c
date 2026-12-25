@@ -227,7 +227,8 @@ OCP_INTERNAL int xmpLoadMXM (struct cpifaceSessionAPI_t *cpifaceSession, struct 
 		} mxmins;
 		uint16_t volfade;
 		long el=0;
-		int16_t k, p=0, h;
+		int16_t k, h;
+		int p;
 
 		file->seek_set (file, mxmhead.insofs[i]);
 
@@ -242,6 +243,17 @@ OCP_INTERNAL int xmpLoadMXM (struct cpifaceSessionAPI_t *cpifaceSession, struct 
 		}
 		mxmins.sampnum = uint32_little (mxmins.sampnum);
 		mxmins.volfade = uint16_little (mxmins.volfade);
+		/* venv[] and penv[] hold 12 points, the XM loader truncates the same way */
+		if (mxmins.vnum>12)
+		{
+			cpifaceSession->cpiDebug (cpifaceSession, "[XM/MXM] warning, Number of volume points %d > 12, truncating\n", mxmins.vnum);
+			mxmins.vnum=12;
+		}
+		if (mxmins.pnum>12)
+		{
+			cpifaceSession->cpiDebug (cpifaceSession, "[XM/MXM] warning, Number of panning points %d > 12, truncating\n", mxmins.pnum);
+			mxmins.pnum=12;
+		}
 		for (k=0;k<12;k++)
 			for (h=0;h<2;h++)
 			{
@@ -271,17 +283,24 @@ OCP_INTERNAL int xmpLoadMXM (struct cpifaceSessionAPI_t *cpifaceSession, struct 
 		env[0].speed=0;
 		env[0].type=0;
 		for (j=0; j<mxmins.vnum; j++)
-			el+=mxmins.venv[j][0];
-		env[0].env=malloc(sizeof(uint8_t)*(el+1));
+			el+=mxmins.venv[j][0]; /* Sum up all the lengths */
+		if (el >= UINT16_MAX)
+		{
+			cpifaceSession->cpiDebug (cpifaceSession, "[XM/MXM] Total volume envelope length %lu for instrument %d exceeds %"PRIu16", so unable to create curve\n", el, i + 1, UINT16_MAX);
+			FreeResources (&r, m);
+			return errFormStruc;
+		}
+		env[0].env=malloc(sizeof(uint8_t)*(el+1)); /* Create one continues curve */
 		if (!env[0].env)
 		{
 			FreeResources (&r, m);
 			return errAllocMem;
 		}
-		h=mxmins.venv[0][1]*4;
+		p=0;
+		h=mxmins.venv[0][1]*4; /* initial value */
 		for (j=0; j<mxmins.vnum; j++)
 		{
-			int16_t l=mxmins.venv[j][0];
+			int16_t l=mxmins.venv[j][0]; /* current length */
 			int16_t dh=mxmins.venv[j+1][1]*4-h;
 			for (k=0; k<l; k++)
 			{
@@ -290,6 +309,7 @@ OCP_INTERNAL int xmpLoadMXM (struct cpifaceSessionAPI_t *cpifaceSession, struct 
 			}
 			h+=dh;
 		}
+
 		env[0].len=p;
 		env[0].env[p]=(h>255)?255:h;
 		if (mxmins.vsustain<0xff)
@@ -314,6 +334,12 @@ OCP_INTERNAL int xmpLoadMXM (struct cpifaceSessionAPI_t *cpifaceSession, struct 
 		el=0;
 		for (j=0; j<mxmins.pnum; j++)
 			el+=mxmins.penv[j][0];
+		if (el >= UINT16_MAX)
+		{
+			cpifaceSession->cpiDebug (cpifaceSession, "[XM/MXM] Total volume envelope length %lu for instrument %d exceeds %"PRIu16", so unable to create curve\n", el, i + 1, UINT16_MAX);
+			FreeResources (&r, m);
+			return errFormStruc;
+		}
 		env[1].env=malloc(sizeof(uint8_t)*(el+1));
 		if (!env[1].env)
 		{
@@ -333,6 +359,7 @@ OCP_INTERNAL int xmpLoadMXM (struct cpifaceSessionAPI_t *cpifaceSession, struct 
 			}
 			h+=dh;
 		}
+
 		env[1].len=p;
 		env[1].env[p]=(h>255)?255:h;
 		if (mxmins.psustain<0xff)
