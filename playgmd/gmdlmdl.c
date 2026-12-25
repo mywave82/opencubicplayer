@@ -1374,6 +1374,13 @@ OCP_INTERNAL int LoadMDL (struct cpifaceSessionAPI_t *cpifaceSession, struct gmd
 		sip=&m->samples[i];
 		bit16=!!(sip->type&mcpSamp16Bit);
 
+		/* the unpacker below stores 16 bit values for pack type 2, into a buffer sized by the sample type */
+		if ((packtype[i]==2) && !bit16)
+		{
+			cpifaceSession->cpiDebug (cpifaceSession, "[GMD/MDL] 16 bit pack type on an 8 bit sample\n");
+			return errFormStruc;
+		}
+
 		sip->ptr=malloc(sizeof(uint8_t)*((sip->length+8)<<bit16));
 		if (!sip->ptr)
 			return errAllocMem;
