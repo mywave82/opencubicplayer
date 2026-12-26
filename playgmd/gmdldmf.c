@@ -131,10 +131,15 @@ static void unpack0 (struct cpifaceSessionAPI_t *cpifaceSession, uint8_t *ob, ui
 	}
 }
 
-static inline void putcmd(uint8_t **p, uint8_t c, uint8_t d)
+static inline int putcmd(uint8_t **p, uint8_t c, uint8_t d, const uint8_t *maxfill)
 {
+	if ((maxfill-*p) < 2)
+	{
+		return 1;
+	}
 	*(*p)++=c;
 	*(*p)++=d;
+	return 0;
 }
 
 static void calctempo(uint16_t rpm, uint8_t *tempo, uint8_t *bpm)
@@ -167,7 +172,7 @@ OCP_INTERNAL int LoadDMF (struct cpifaceSessionAPI_t *cpifaceSession, struct gmd
 
 	uint8_t *patbuf = 0;
 	uint8_t **patadr = 0;
-	uint8_t (*temptrack)[3000] = 0;
+	uint8_t (*temptrack)[256 * (2 + 255)] = 0;
 
 	uint8_t *curadr;
 	uint_fast32_t i;
@@ -363,7 +368,7 @@ OCP_INTERNAL int LoadDMF (struct cpifaceSessionAPI_t *cpifaceSession, struct gmd
 
 	patbuf=malloc(sizeof(uint8_t)*(next-3));
 	patadr=malloc(sizeof(uint8_t *)*(patnum));
-	temptrack=malloc(sizeof(uint8_t)*(m->channum+1)*3000);
+	temptrack=malloc(sizeof(uint8_t) * (m->channum + 1) * 256 * (2 + 255));
 	if (!patbuf||!patadr||!temptrack)
 	{
 		retval = errAllocMem;
@@ -516,11 +521,14 @@ OCP_INTERNAL int LoadDMF (struct cpifaceSessionAPI_t *cpifaceSession, struct gmd
 
 		for (row=0; row<rownum; row++)
 		{
+
+#define putcmd(a,b,c)	do { if (putcmd (a,b,c, cpmax)) goto global_fill_failed; } while(0)
 			if (!nextinfobyte[m->channum])
 			{
 				uint8_t info;
 				uint8_t data=data; /* supress warning.. it depends on info, and that is safe */
 				uint8_t *cp;
+				uint8_t *cpmax;
 				uint8_t tempochange;
 
 				if (!pp)
@@ -538,6 +546,7 @@ OCP_INTERNAL int LoadDMF (struct cpifaceSessionAPI_t *cpifaceSession, struct gmd
 					data=*pp++;
 
 				cp=tp[m->channum]+2;
+				cpmax=cp+255;
 				tempochange=!row&&ttype&&!(orders[i]&0x8000);
 
 				switch (info)
@@ -572,19 +581,27 @@ OCP_INTERNAL int LoadDMF (struct cpifaceSessionAPI_t *cpifaceSession, struct gmd
 
 				if (cp!=(tp[m->channum]+2))
 				{
+					if (0)
+					{
+global_fill_failed:
+						cpifaceSession->cpiDebug (cpifaceSession, "[GMD/DMF] warning: Pattern %d, row %d contains artificially excessive amounts of global commands\n", i, row);
+					}
 					tp[m->channum][0]=row;
 					tp[m->channum][1]=cp-tp[m->channum]-2;
 					tp[m->channum]=cp;
 				}
 			} else
 				nextinfobyte[m->channum]--;
+#undef putcmd
 
+#define putcmd(a,b,c)	do { if (putcmd (a,b,c, cpmax)) goto channel_fill_failed; } while(0)
 			for (j=0; j<voc; j++)
 				if (!nextinfobyte[j])
 				{
 					uint8_t cmds[9];
 					uint8_t info=*pp++;
 					uint8_t *cp;
+					uint8_t *cpmax;
 
 					if (info&0x80)
 						nextinfobyte[j]=*pp++;
@@ -620,9 +637,11 @@ OCP_INTERNAL int LoadDMF (struct cpifaceSessionAPI_t *cpifaceSession, struct gmd
 						cmds[7]=cmds[8]=0;
 
 					cp=tp[j]+2;
+					cpmax=cp+255;
 
 					if (cmds[0]||(cmds[1]&&(cmds[1]!=255))||cmds[2]||(cmds[7]==7))
 					{
+						if ((cpmax - cp) < 5) goto channel_fill_failed;
 						unsigned char *act=cp;
 						*cp++=cmdPlayNote;
 						if (cmds[0])
@@ -647,7 +666,9 @@ OCP_INTERNAL int LoadDMF (struct cpifaceSessionAPI_t *cpifaceSession, struct gmd
 						}
 					}
 					if (cmds[1]==255)
+					{
 						putcmd(&cp, cmdKeyOff, 0);
+					}
 
 					switch (cmds[3])
 					{
@@ -723,12 +744,19 @@ OCP_INTERNAL int LoadDMF (struct cpifaceSessionAPI_t *cpifaceSession, struct gmd
 
 					if (cp!=(tp[j]+2))
 					{
+						if (0)
+						{
+channel_fill_failed:
+							cpifaceSession->cpiDebug (cpifaceSession, "[GMD/DMF] warning: Pattern %d, row %d contains artificially excessive amounts of entries\n", i, row);
+						}
+
 						tp[j][0]=row;
 						tp[j][1]=cp-tp[j]-2;
 						tp[j]=cp;
 					}
 				} else
 					nextinfobyte[j]--;
+#undef putcmd
 		}
 
 		for (j=0; j<m->channum; j++)
@@ -742,8 +770,9 @@ OCP_INTERNAL int LoadDMF (struct cpifaceSessionAPI_t *cpifaceSession, struct gmd
 			tlen=tp[j]-temptrack[j];
 
 			if (!tlen)
+			{
 				trk->ptr=trk->end=0;
-			else {
+			} else {
 				trk->ptr=malloc(sizeof(uint8_t)*tlen);
 				trk->end=trk->ptr+tlen;
 				if (!trk->ptr)
@@ -761,8 +790,9 @@ OCP_INTERNAL int LoadDMF (struct cpifaceSessionAPI_t *cpifaceSession, struct gmd
 		tlen=tp[m->channum]-temptrack[m->channum];
 
 		if (!tlen)
+		{
 			trk->ptr=trk->end=0;
-		else {
+		} else {
 			trk->ptr=malloc(sizeof(uint8_t)*tlen);
 			trk->end=trk->ptr+tlen;
 			if (!trk->ptr)
