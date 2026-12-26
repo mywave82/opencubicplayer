@@ -36,10 +36,16 @@
 #include "gmdplay.h"
 #include "stuff/err.h"
 
-static inline void putcmd(uint8_t **p, uint8_t c, uint8_t d)
+
+static inline int putcmd(uint8_t **p, uint8_t c, uint8_t d, const uint8_t *maxfill)
 {
+	if ((maxfill-*p) < 2)
+	{
+		return 1;
+	}
 	*(*p)++=c;
 	*(*p)++=d;
+	return 0;
 }
 
 struct LoadOKTResources
@@ -384,7 +390,7 @@ OCP_INTERNAL int LoadOKT (struct cpifaceSessionAPI_t *cpifaceSession, struct gmd
 		pp->gtrack=orders[t]*(m->channum+1)+m->channum;
 	}
 
-	r.temptrack=malloc(sizeof(uint8_t)*3000);
+	r.temptrack=malloc(sizeof(uint8_t) * 256 * (2 + 255));
 	r.buffer=malloc(sizeof(uint8_t)*(1024*m->channum));
 	if (!r.buffer||!r.temptrack)
 	{
@@ -425,7 +431,7 @@ OCP_INTERNAL int LoadOKT (struct cpifaceSessionAPI_t *cpifaceSession, struct gmd
 #ifdef OKT_LOAD_DEBUG
 		cpifaceSession->cpiDebug (cpifaceSession, "[GMD/OKT] patlen red is %d. It should not be bigger than 256, and this should match:\n (blen!=(2+4*m->channum*patlen)\n %d!=2+4*%d*%d\n %d!=%d\n", (int)patlen, (int)chunk.blen, (int)m->channum, (int)patlen, (int)chunk.blen, (int)(2+4*m->channum*patlen));
 #endif
-		if ((chunk.blen!=(2+4*m->channum*patlen))||(patlen>256))
+		if ((chunk.blen!=(2+4*m->channum*patlen))||(patlen>255))
 		{
 			cpifaceSession->cpiDebug (cpifaceSession, "[GMD/OKT] invalid patlen: %d\n", (int)patlen);
 			FreeResources (&r);
@@ -442,6 +448,9 @@ OCP_INTERNAL int LoadOKT (struct cpifaceSessionAPI_t *cpifaceSession, struct gmd
 			FreeResources (&r);
 			return errFileRead;
 		}
+
+#define putcmd(a,b,c)	do { if (putcmd (a,b,c, cpmax)) goto channel_fill_failed; } while(0)
+
 		for (q=0; q<m->channum; q++)
 		{
 			uint8_t *tp=r.temptrack;
@@ -454,6 +463,7 @@ OCP_INTERNAL int LoadOKT (struct cpifaceSessionAPI_t *cpifaceSession, struct gmd
 			for (row=0; row<patlen; row++, buf+=m->channum*4)
 			{
 				uint8_t *cp=tp+2;
+				uint8_t *cpmax=cp+255;
 
 				uint8_t command=buf[2];
 				uint8_t data=buf[3];
@@ -472,6 +482,7 @@ OCP_INTERNAL int LoadOKT (struct cpifaceSessionAPI_t *cpifaceSession, struct gmd
 				}
 				if ((ins!=-1)||(nte!=-1)||(vol!=-1)||(pan!=-1))
 				{
+					if ((cpmax - cp) < 5) goto channel_fill_failed;
 					unsigned char *act=cp;
 					*cp++=cmdPlayNote;
 					if (ins!=-1)
@@ -508,16 +519,18 @@ OCP_INTERNAL int LoadOKT (struct cpifaceSessionAPI_t *cpifaceSession, struct gmd
 						break;
 					case 31:
 						if (data<=0x50)
+						{
 							putcmd(&cp, cmdVolSlideDown, (data&0xF)<<2);
-						else
-							if (data<=0x60)
-								putcmd(&cp, cmdVolSlideUp, (data&0xF)<<2);
-							else
-								if (data<=0x70)
-									putcmd(&cp, cmdRowVolSlideDown, (data&0xF)<<2);
-								else
-									if (data<=0x80)
-										putcmd(&cp, cmdRowVolSlideUp, (data&0xF)<<2);
+						} else if (data<=0x60)
+						{
+							putcmd(&cp, cmdVolSlideUp, (data&0xF)<<2);
+						} else if (data<=0x70)
+						{
+							putcmd(&cp, cmdRowVolSlideDown, (data&0xF)<<2);
+						} else if (data<=0x80)
+						{
+							putcmd(&cp, cmdRowVolSlideUp, (data&0xF)<<2);
+						}
 						break;
 					case 27: /* release!!! */
 						putcmd(&cp, cmdSetLoop, 0);
@@ -532,6 +545,12 @@ OCP_INTERNAL int LoadOKT (struct cpifaceSessionAPI_t *cpifaceSession, struct gmd
 
 				if (cp!=(tp+2))
 				{
+					if (0)
+					{
+channel_fill_failed:
+						cpifaceSession->cpiDebug (cpifaceSession, "[GMD/OKT] warning: Pattern %d, row %d contains artificially excessive amounts of entries\n", t, row);
+					}
+
 					tp[0]=row;
 					tp[1]=cp-tp-2;
 					tp=cp;
@@ -553,15 +572,20 @@ OCP_INTERNAL int LoadOKT (struct cpifaceSessionAPI_t *cpifaceSession, struct gmd
 				memcpy(trk->ptr, r.temptrack, len);
 			}
 		}
+#undef putcmd
 
+#define putcmd(a,b,c)	do { if (putcmd (a,b,c, cpmax)) goto global_fill_failed; } while(0)
 		tp=r.temptrack;
 		buf=r.buffer;
 		for (row=0; row<patlen; row++)
 		{
 			uint8_t *cp=tp+2;
+			uint8_t *cpmax=cp+255;
 
 			if (!row&&(t==orders[0]))
+			{
 				putcmd(&cp, cmdTempo, orgticks);
+			}
 
 			for (q=0; q<m->channum; q++, buf+=4)
 			{
@@ -575,13 +599,21 @@ OCP_INTERNAL int LoadOKT (struct cpifaceSessionAPI_t *cpifaceSession, struct gmd
 						break;
 					case 28:
 						if (data)
+						{
 							putcmd(&cp, cmdTempo, data);
+						}
 						break;
 				}
 			}
 
 			if (cp!=(tp+2))
 			{
+				if (0)
+				{
+global_fill_failed:
+					cpifaceSession->cpiDebug (cpifaceSession, "[GMD/OKT] warning: Pattern %d, row %d contains artificially excessive amounts of global commands\n", t, row);
+				}
+
 				tp[0]=row;
 				tp[1]=cp-tp-2;
 				tp=cp;
@@ -605,6 +637,8 @@ OCP_INTERNAL int LoadOKT (struct cpifaceSessionAPI_t *cpifaceSession, struct gmd
 		}
 	}
 	FreeResources (&r);
+
+#undef putcmd
 
 	for (i=0; i<m->instnum; i++)
 	{
