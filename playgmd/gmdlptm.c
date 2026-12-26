@@ -35,10 +35,15 @@
 #include "gmdplay.h"
 #include "stuff/err.h"
 
-static inline void putcmd(uint8_t **p, uint8_t c, uint8_t d)
+static inline int putcmd(uint8_t **p, uint8_t c, uint8_t d, const uint8_t *maxfill)
 {
+	if ((maxfill-*p) < 2)
+	{
+		return 1;
+	}
 	*(*p)++=c;
 	*(*p)++=d;
+	return 0;
 }
 
 struct LoadPTMResources
@@ -132,6 +137,19 @@ OCP_INTERNAL int LoadPTM (struct cpifaceSessionAPI_t *cpifaceSession, struct gmd
 		cpifaceSession->cpiDebug (cpifaceSession, "[GMD/PTM] no patterns\n");
 		return errFormMiss;
 	}
+
+	if (!m->ordnum)
+	{
+		cpifaceSession->cpiDebug (cpifaceSession, "[GMD/PTM] no orders\n");
+		return errFormMiss;
+	}
+
+	if (!m->instnum)
+	{
+		cpifaceSession->cpiDebug (cpifaceSession, "[GMD/PTM] no samples/instruments\n");
+		return errFormMiss;
+	}
+
 
 	if (file->read (file, patpara, 256) != 256)
 	{
@@ -250,7 +268,7 @@ OCP_INTERNAL int LoadPTM (struct cpifaceSessionAPI_t *cpifaceSession, struct gmd
 
 	bufSize=1024;
 	r.buffer=malloc(sizeof(uint8_t)*bufSize);
-	r.temptrack=malloc(sizeof(uint8_t)*2000);
+	r.temptrack=malloc(sizeof(uint8_t) * 64 * (2 + 255));
 	if (!r.temptrack||!r.buffer)
 	{
 		FreeResources (&r);
@@ -264,6 +282,7 @@ OCP_INTERNAL int LoadPTM (struct cpifaceSessionAPI_t *cpifaceSession, struct gmd
 		uint8_t *tp;
 		uint8_t *bp;
 		uint8_t *cp;
+		uint8_t *cpmax;
 		uint8_t row;
 		struct gmdtrack *trk;
 		uint16_t len;
@@ -293,6 +312,7 @@ OCP_INTERNAL int LoadPTM (struct cpifaceSessionAPI_t *cpifaceSession, struct gmd
 			uint8_t *tp=r.temptrack;
 
 			uint8_t *cp=tp+2;
+			uint8_t *cpmax=cp+255;
 			char setorgpan=t==orders[0];
 /*
 			char setorgvwav=t==orders[0];
@@ -311,6 +331,8 @@ OCP_INTERNAL int LoadPTM (struct cpifaceSessionAPI_t *cpifaceSession, struct gmd
 				signed int pan;
 				/* uint8_t pansrnd; */
 
+#define putcmd(a,b,c)	do { if (putcmd (a,b,c, cpmax)) goto channel_fill_failed; } while(0)
+
 				uint8_t c=*bp++;
 				if (!c)
 				{
@@ -324,10 +346,17 @@ OCP_INTERNAL int LoadPTM (struct cpifaceSessionAPI_t *cpifaceSession, struct gmd
 
 					if (cp!=(tp+2))
 					{
+						if (0)
+						{
+channel_fill_failed:
+							cpifaceSession->cpiDebug (cpifaceSession, "[GMD/PTM] warning: Pattern %d, row %d contains artificially excessive amounts of entries\n", t, row);
+						}
+
 						tp[0]=row;
 						tp[1]=cp-tp-2;
 						tp=cp;
 						cp=tp+2;
+						cpmax=cp+255;
 					}
 					row++;
 					continue;
@@ -358,10 +387,13 @@ OCP_INTERNAL int LoadPTM (struct cpifaceSessionAPI_t *cpifaceSession, struct gmd
 					nte=*bp++;
 					ins=*bp++-1;
 					if ((nte<=120)||!nte)
+					{
 						nte=nte+11;
-					else {
+					} else {
 						if (nte==254)
+						{
 							putcmd(&cp, cmdNoteCut, 0);
+						}
 						nte=-1;
 					}
 				}
@@ -387,6 +419,7 @@ OCP_INTERNAL int LoadPTM (struct cpifaceSessionAPI_t *cpifaceSession, struct gmd
 
 				if ((ins!=-1)||(nte!=-1)||(vol!=-1)||(pan!=-1))
 				{
+					if ((cpmax - cp) < 6) goto channel_fill_failed;
 					uint8_t *act=cp;
 					*cp++=cmdPlayNote;
 					if (ins!=-1)
@@ -424,27 +457,37 @@ OCP_INTERNAL int LoadPTM (struct cpifaceSessionAPI_t *cpifaceSession, struct gmd
 				{
 					case 0x0:
 						if (data)
+						{
 							putcmd(&cp, cmdArpeggio, data);
+						}
 						break;
 					case 0x1:
 						if (!data)
+						{
 							putcmd(&cp, cmdSpecial, cmdContMixPitchSlideUp);
-						else if (data<0xE0)
+						} else if (data<0xE0)
+						{
 							putcmd(&cp, cmdPitchSlideUp, data);
-						else if (data<0xF0)
+						} else if (data<0xF0)
+						{
 							putcmd(&cp, cmdRowPitchSlideUp, (data&0xF)<<2);
-						else
+						} else {
 							putcmd(&cp, cmdRowPitchSlideUp, (data&0xF)<<4);
+						}
 						break;
 					case 0x2:
 						if (!data)
+						{
 							putcmd(&cp, cmdSpecial, cmdContMixPitchSlideDown);
-						else if (data<0xE0)
+						} else if (data<0xE0)
+						{
 							putcmd(&cp, cmdPitchSlideDown, data);
-						else if (data<0xF0)
+						} else if (data<0xF0)
+						{
 							putcmd(&cp, cmdRowPitchSlideDown, (data&0xF)<<2);
-						else
+						} else {
 							putcmd(&cp, cmdRowPitchSlideDown, (data&0xF)<<4);
+						}
 						break;
 					case 0x3:
 						putcmd(&cp, cmdPitchSlideToNote, data);
@@ -455,24 +498,38 @@ OCP_INTERNAL int LoadPTM (struct cpifaceSessionAPI_t *cpifaceSession, struct gmd
 					case 0x5:
 						putcmd(&cp, cmdPitchSlideToNote, 0);
 						if (!data)
+						{
 							putcmd(&cp, cmdSpecial, cmdContVolSlide);
+						}
 						if ((data&0x0F)&&(data&0xF0))
+						{
 							data=0;
+						}
 						if (data&0xF0)
+						{
 							putcmd(&cp, cmdVolSlideUp, (data>>4)<<2);
-						else if (data&0x0F)
+						} else if (data&0x0F)
+						{
 							putcmd(&cp, cmdVolSlideDown, (data&0xF)<<2);
+						}
 						break;
 					case 0x6:
 						putcmd(&cp, cmdPitchVibrato, 0);
 						if (!data)
+						{
 							putcmd(&cp, cmdSpecial, cmdContVolSlide);
+						}
 						if ((data&0x0F)&&(data&0xF0))
+						{
 							data=0;
+						}
 						if (data&0xF0)
+						{
 							putcmd(&cp, cmdVolSlideUp, (data>>4)<<2);
-						else if (data&0x0F)
+						} else if (data&0x0F)
+						{
 							putcmd(&cp, cmdVolSlideDown, (data&0xF)<<2);
+						}
 						break;
 					case 0x7:
 						putcmd(&cp, cmdVolVibrato, data);
@@ -482,15 +539,21 @@ OCP_INTERNAL int LoadPTM (struct cpifaceSessionAPI_t *cpifaceSession, struct gmd
 						break;
 					case 0xA:
 						if (!data)
+						{
 							putcmd(&cp, cmdSpecial, cmdContMixVolSlide);
-						else if ((data&0x0F)==0x00)
+						} else if ((data&0x0F)==0x00)
+						{
 							putcmd(&cp, cmdVolSlideUp, (data>>4)<<2);
-						else if ((data&0xF0)==0x00)
+						} else if ((data&0xF0)==0x00)
+						{
 							putcmd(&cp, cmdVolSlideDown, (data&0xF)<<2);
-						else if ((data&0x0F)==0x0F)
+						} else if ((data&0x0F)==0x0F)
+						{
 							putcmd(&cp, cmdRowVolSlideUp, (data>>4)<<2);
-						else if ((data&0xF0)==0xF0)
+						} else if ((data&0xF0)==0xF0)
+						{
 							putcmd(&cp, cmdRowVolSlideDown, (data&0xF)<<2);
+						}
 						break;
 					case 0xE:
 						command=data>>4;
@@ -508,17 +571,23 @@ OCP_INTERNAL int LoadPTM (struct cpifaceSessionAPI_t *cpifaceSession, struct gmd
 								break;
 							case 0x4:
 								if (data<4)
+								{
 									putcmd(&cp, cmdPitchVibratoSetWave, (data&3)+0x10);
+								}
 								break;
 							case 0x5: /* finetune */
 								break;
 							case 0x7:
 								if (data<4)
+								{
 									putcmd(&cp, cmdVolVibratoSetWave, (data&3)+0x10);
+								}
 								break;
 							case 0x9:
 								if (data)
+								{
 									putcmd(&cp, cmdRetrig, data);
+								}
 								break;
 							case 0xA:
 								putcmd(&cp, cmdRowVolSlideUp, data<<2);
@@ -567,11 +636,15 @@ OCP_INTERNAL int LoadPTM (struct cpifaceSessionAPI_t *cpifaceSession, struct gmd
 				memcpy(trk->ptr, r.temptrack, len);
 			}
 		}
+#undef putcmd
 
 		tp=r.temptrack;
 		bp=r.buffer;
 		cp=tp+2;
+		cpmax=cp+255;
 
+#define putcmd(a,b,c)	do { if (putcmd (a,b,c, cpmax)) goto global_fill_failed; } while(0)
+		row=0;
 		if (t==orders[0])
 		{
 			/*      if (hdr.it!=6)
@@ -580,8 +653,6 @@ OCP_INTERNAL int LoadPTM (struct cpifaceSessionAPI_t *cpifaceSession, struct gmd
 			 *        putcmd(cp, cmdSpeed, hdr.is);
 			 */
 		}
-
-		row=0;
 		while (row<64)
 		{
 			uint8_t c=*bp++;
@@ -593,10 +664,17 @@ OCP_INTERNAL int LoadPTM (struct cpifaceSessionAPI_t *cpifaceSession, struct gmd
 			{
 				if (cp!=(tp+2))
 				{
+					if (0)
+					{
+global_fill_failed:
+						cpifaceSession->cpiDebug (cpifaceSession, "[GMD/PTM] warning: Pattern %d, row %d contains artificially excessive amounts of global commands\n", t, row);
+					}
+
 					tp[0]=row;
 					tp[1]=cp-tp-2;
 					tp=cp;
 					cp=tp+2;
+					cpmax=cp+255;
 				}
 				row++;
 				continue;
@@ -641,9 +719,11 @@ OCP_INTERNAL int LoadPTM (struct cpifaceSessionAPI_t *cpifaceSession, struct gmd
 					if (data)
 					{
 						if (data<0x20)
+						{
 							putcmd(&cp, cmdTempo, data);
-						else
+						} else {
 							putcmd(&cp, cmdSpeed, data);
+						}
 					}
 					break;
 				case 0x10:
@@ -652,6 +732,7 @@ OCP_INTERNAL int LoadPTM (struct cpifaceSessionAPI_t *cpifaceSession, struct gmd
 					break;
 			}
 		}
+#undef putcmd
 
 		trk=&m->tracks[t*(m->channum+1)+m->channum];
 		len=tp-r.temptrack;
