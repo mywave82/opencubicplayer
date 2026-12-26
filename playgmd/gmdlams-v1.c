@@ -523,7 +523,7 @@ static int _mpLoadAMS_v1 (struct cpifaceSessionAPI_t *cpifaceSession, struct gmd
 		retval = _mpLoadAMS_v12_v13_LoadPattern (cpifaceSession, m, file, &pattern, &buffer, &buflen, t, hdr.patterns, 24, 0);
 		if (retval) goto safeout;
 
-		retval = _mpLoadAMS_ConvertPattern (m, file, &pattern, t);
+		retval = _mpLoadAMS_ConvertPattern (cpifaceSession, m, file, &pattern, t);
 		if (retval) goto safeout;
 	}
 	free(ordlist);

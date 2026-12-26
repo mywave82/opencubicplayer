@@ -46,10 +46,15 @@ static void DEBUG_PRINTF (const char *fmt, ...)
 #define DEBUG_PRINTF(...) cpifaceSession->cpiDebug(cpifaceSession, __VA_ARGS__)
 #endif
 
-static inline void putcmd(unsigned char **p, unsigned char c, unsigned char d)
+static inline int putcmd(uint8_t **p, uint8_t c, uint8_t d, const uint8_t *maxfill)
 {
+	if ((maxfill-*p) < 2)
+	{
+		return 1;
+	}
 	*(*p)++=c;
 	*(*p)++=d;
+	return 0;
 }
 
 static const unsigned char envsin[513]=
@@ -324,11 +329,18 @@ overflowa:
 	return errOk;
 }
 
-static int _mpLoadAMS_ConvertPattern (struct gmdmodule *m, struct ocpfilehandle_t *file, struct AMSPattern *pattern, int patternindex)
+static int _mpLoadAMS_ConvertPattern (struct cpifaceSessionAPI_t *cpifaceSession, struct gmdmodule *m, struct ocpfilehandle_t *file, struct AMSPattern *pattern, int patternindex)
 {
 	struct gmdpattern *pp = &m->patterns[patternindex];
 	int curchan;
-	unsigned char temptrack[4000]; /* way too big compared to 2+32*2 + 256*(6+2*4) */
+	uint8_t *temptrack;
+
+	temptrack = malloc (256 * (2 + 255));
+	if (!temptrack)
+	{
+		cpifaceSession->cpiDebug (cpifaceSession, "[GMD/AMS] Out of mem #1\n");
+		return errAllocMem;
+	}
 
 	/* configure default panning */
 	if (m->orders[0] == patternindex)
@@ -343,16 +355,19 @@ static int _mpLoadAMS_ConvertPattern (struct gmdmodule *m, struct ocpfilehandle_
 		}
 	}
 
+#define putcmd(a,b,c)	do { if (putcmd (a,b,c, cpmax)) goto channel_fill_failed; } while(0)
+
 	pp->patlen=pattern->rowcount;
 	for (curchan=0; curchan < m->channum; curchan++)
 	{
 		struct gmdtrack *trk;
 		uint16_t len;
-		uint8_t *tp, *cp;
+		uint8_t *tp, *cp, *cpmax;
 		int row;
 
 		tp=temptrack;
 		cp=tp+2;
+		cpmax=cp+255;
 
 		for (row=0; row<pattern->rowcount; row++)
 		{
@@ -360,6 +375,7 @@ static int _mpLoadAMS_ConvertPattern (struct gmdmodule *m, struct ocpfilehandle_
 			if (pattern->channel[curchan].row[row].fill & (FILL_NOTE | FILL_INSTRUMENT | FILL_VOLUME | FILL_PAN | FILL_DELAYNOTE))
 			{
 				uint8_t *act = cp;
+				if ((cpmax - cp) < 6) goto channel_fill_failed;
 				*cp++=cmdPlayNote;
 				if (pattern->channel[curchan].row[row].fill & FILL_INSTRUMENT)
 				{
@@ -400,7 +416,9 @@ static int _mpLoadAMS_ConvertPattern (struct gmdmodule *m, struct ocpfilehandle_
 				{
 					case 0x00:
 						if (data)
+						{
 							putcmd(&cp, cmdArpeggio, data);
+						}
 						break;
 
 					case 0x01:
@@ -422,21 +440,28 @@ static int _mpLoadAMS_ConvertPattern (struct gmdmodule *m, struct ocpfilehandle_
 					case 0x05:
 						putcmd(&cp, cmdPitchSlideToNote, 0);
 						if (!data)
+						{
 							putcmd(&cp, cmdSpecial, cmdContVolSlide);
-						else if (data&0xF0)
+						} else if (data&0xF0)
+						{
 							putcmd(&cp, cmdVolSlideUp, (data>>4)<<2);
-						else
+						} else {
 							putcmd(&cp, cmdVolSlideDown, (data&0xF)<<2);
+						}
 						break;
 
 					case 0x06:
 						putcmd(&cp, cmdPitchVibrato, 0);
 						if (!data)
+						{
 							putcmd(&cp, cmdSpecial, cmdContVolSlide);
+						}
 						else if (data&0xF0)
+						{
 							putcmd(&cp, cmdVolSlideUp, (data>>4)<<2);
-						else
+						} else {
 							putcmd(&cp, cmdVolSlideDown, (data&0xF)<<2);
+						}
 						break;
 
 					case 0x07:
@@ -456,11 +481,14 @@ static int _mpLoadAMS_ConvertPattern (struct gmdmodule *m, struct ocpfilehandle_
 
 					case 0x0a:
 						if (!data)
+						{
 							putcmd(&cp, cmdSpecial, cmdContMixVolSlide);
-						else if (data&0xF0)
+						} else if (data&0xF0)
+						{
 							putcmd(&cp, cmdVolSlideUp, (data>>4)<<2);
-						else
+						} else {
 							putcmd(&cp, cmdVolSlideDown, (data&0xF)<<2);
+						}
 						break;
 
 					case 0x0e:
@@ -505,11 +533,15 @@ static int _mpLoadAMS_ConvertPattern (struct gmdmodule *m, struct ocpfilehandle_
 								break;
 							case 0x8: /* 0E 80 Break Sample Loop */
 								if (data==0x0)
+								{
 									putcmd(&cp, cmdSetLoop, 0);
+								}
 								break;
 							case 0x9:
 								if (data)
+								{
 									putcmd(&cp, cmdRetrig, data);
+								}
 								break;
 							case 0xa:
 								putcmd(&cp, cmdRowVolSlideUp, data<<2);
@@ -584,49 +616,64 @@ static int _mpLoadAMS_ConvertPattern (struct gmdmodule *m, struct ocpfilehandle_
 					case 0x15: /* 15 xx - Just Like 05, but with 2 times finer volslide. */
 						putcmd(&cp, cmdPitchSlideToNote, 0);
 						if (!data)
+						{
 							putcmd(&cp, cmdSpecial, cmdContVolSlide);
-						else if (data&0xF0)
+						} else if (data&0xF0)
+						{
 							putcmd(&cp, cmdVolSlideUp, (data>>4)<<1);
-						else
+						} else {
 							putcmd(&cp, cmdVolSlideDown, (data&0xF)<<1);
+						}
 						break;
 
 					case 0x16: /* 16 xx - Just Like 06, but with 2 times finer volslide. */
 						putcmd(&cp, cmdPitchVibrato, 0);
 						if (!data)
+						{
 							putcmd(&cp, cmdSpecial, cmdContVolSlide);
-						else if (data&0xF0)
+						} else if (data&0xF0)
+						{
 							putcmd(&cp, cmdVolSlideUp, (data>>4)<<1);
-						else
+						} else {
 							putcmd(&cp, cmdVolSlideDown, (data&0xF)<<1);
+						}
 						break;
 
 					case 0x18: /* 18 xy - Slide PanPosition either left (x) or right (y) */
 						if (!data)
+						{
 							putcmd(&cp, cmdPanSlide, 0);
-						else if (data&0xF0)
+						} else if (data&0xF0)
+						{
 							putcmd(&cp, cmdPanSlide, data>>4);
-						else
+						} else {
 							putcmd(&cp, cmdPanSlide, -(data&0xF));
+						}
 						/*
 						if ((data&0x0F)&&(data&0xF0))
 							break;
 						if (data&0xF0)
+						{
 							data=-(data>>4)*4;
-						else
+						} else {
 							data=data*4;
+						}
 						putcmd(cp, cmdPanSlide, data);
 						*/
 						break;
 
 					case 0x1a: /* 1a xx - 2 times finer volslide than A. */
 						if (!data)
+						{
 							putcmd(&cp, cmdSpecial, cmdContVolSlide);
-						else
+						} else {
 							if (data&0xF0)
+							{
 								putcmd(&cp, cmdVolSlideUp, (data>>4)<<1);
-							else
+							} else {
 								putcmd(&cp, cmdVolSlideDown, (data&0xF)<<1);
+							}
+						}
 						break;
 
 					case 0x1c: /* 1c xx - Channel Master Volume */
@@ -671,12 +718,20 @@ static int _mpLoadAMS_ConvertPattern (struct gmdmodule *m, struct ocpfilehandle_
 
 			if (cp!=(tp+2))
 			{
+				if (0)
+				{
+channel_fill_failed:
+					cpifaceSession->cpiDebug (cpifaceSession, "[GMD/AMS] warning: Pattern %d, row %d contains artificially excessive amounts of entries\n", patternindex, row);
+				}
+
 				tp[0]=row;
 				tp[1]=cp-tp-2;
 				tp=cp;
 				cp=tp+2;
+				cp=cpmax+255;
 			}
 		}
+#undef putcmd
 
 		pp->tracks[curchan] = patternindex * (m->channum + 1) + curchan;
 		trk=&m->tracks[pp->tracks[curchan]];
@@ -690,6 +745,7 @@ static int _mpLoadAMS_ConvertPattern (struct gmdmodule *m, struct ocpfilehandle_
 			trk->end=trk->ptr+len;
 			if (!trk->ptr)
 			{
+				free (temptrack);
 				return errAllocMem;
 			}
 			memcpy(trk->ptr, temptrack, len);
@@ -699,11 +755,14 @@ static int _mpLoadAMS_ConvertPattern (struct gmdmodule *m, struct ocpfilehandle_
 	do {
 		struct gmdtrack *trk;
 		uint16_t len;
-		uint8_t *tp, *cp;
+		uint8_t *tp, *cp, *cpmax;
 		int row;
 
 		tp=temptrack;
 		cp=tp+2;
+		cpmax=cp+255;
+
+#define putcmd(a,b,c)	do { if (putcmd (a,b,c, cpmax)) goto global_fill_failed; } while(0)
 
 		for (row=0; row<pattern->rowcount; row++)
 		{
@@ -776,12 +835,21 @@ static int _mpLoadAMS_ConvertPattern (struct gmdmodule *m, struct ocpfilehandle_
 
 			if (cp!=(tp+2))
 			{
+				if (0)
+				{
+global_fill_failed:
+					cpifaceSession->cpiDebug (cpifaceSession, "[GMD/AMS] warning: Pattern %d, row %d contains artificially excessive amounts of global commands\n", patternindex, row);
+				}
+
 				tp[0]=row;
 				tp[1]=cp-tp-2;
 				tp=cp;
 				cp=tp+2;
+				cpmax=cp+255;
 			}
 		}
+
+#undef putcmd
 
 		pp->gtrack = patternindex * (m->channum + 1) + m->channum;
 		trk=&m->tracks[pp->gtrack];
@@ -795,12 +863,14 @@ static int _mpLoadAMS_ConvertPattern (struct gmdmodule *m, struct ocpfilehandle_
 			trk->end=trk->ptr+len;
 			if (!trk->ptr)
 			{
+				free (temptrack);
 				return errAllocMem;
 			}
 			memcpy(trk->ptr, temptrack, len);
 		}
 	} while (0);
 
+	free (temptrack);
 	return errOk;
 }
 
