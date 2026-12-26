@@ -35,10 +35,15 @@
 #include "gmdplay.h"
 #include "stuff/err.h"
 
-static inline void putcmd(uint8_t **p, uint8_t c, uint8_t d)
+static inline int putcmd(uint8_t **p, uint8_t c, uint8_t d, const uint8_t *maxfill)
 {
+	if ((maxfill-*p) < 2)
+	{
+		return 1;
+	}
 	*(*p)++=c;
 	*(*p)++=d;
+	return 0;
 }
 
 struct LoadULTResources
@@ -306,7 +311,7 @@ OCP_INTERNAL int LoadULT (struct cpifaceSessionAPI_t *cpifaceSession, struct gmd
 
 	patlength=file->filesize (file) - file->getpos (file) - samplen;
 
-	r.temptrack=malloc(sizeof(uint8_t)*2000);
+	r.temptrack=malloc(sizeof(uint8_t) * 64 * (2 + 255));
 	r.buffer=malloc(sizeof(uint8_t)*patlength);
 	if (!r.buffer||!r.temptrack)
 	{
@@ -321,6 +326,7 @@ OCP_INTERNAL int LoadULT (struct cpifaceSessionAPI_t *cpifaceSession, struct gmd
 
 	bp=r.buffer;
 
+#define putcmd(a,b,c)	do { if (putcmd (a,b,c, cpmax)) goto channel_fill_failed; } while(0)
 	for (q=0; q<m->channum; q++)
 	{
 		chbp[q]=bp;
@@ -340,6 +346,7 @@ OCP_INTERNAL int LoadULT (struct cpifaceSessionAPI_t *cpifaceSession, struct gmd
 			for (row=0; row<64; row++)
 			{
 				uint8_t *cp;
+				uint8_t *cpmax;
 
 				int16_t ins;
 				int16_t nte;
@@ -364,6 +371,7 @@ OCP_INTERNAL int LoadULT (struct cpifaceSessionAPI_t *cpifaceSession, struct gmd
 					repn--;
 
 				cp=tp+2;
+				cpmax=cp+255;
 
 				if (!curcmd)
 				{
@@ -425,6 +433,7 @@ OCP_INTERNAL int LoadULT (struct cpifaceSessionAPI_t *cpifaceSession, struct gmd
 
 				if ((ins!=-1)||(nte!=-1)||(vol!=-1)||(pan!=-1))
 				{
+					if ((cpmax - cp) < 6) goto channel_fill_failed;
 					uint8_t *act=cp;
 					*cp++=cmdPlayNote;
 					if (ins!=-1)
@@ -451,8 +460,7 @@ OCP_INTERNAL int LoadULT (struct cpifaceSessionAPI_t *cpifaceSession, struct gmd
 					{
 						*act|=cmdPlayDelay;
 						*cp++=data[1];
-					}
-					else if (command[0]==0xDE)
+					} else if (command[0]==0xDE)
 					{
 						*act|=cmdPlayDelay;
 						*cp++=data[0];
@@ -464,15 +472,21 @@ OCP_INTERNAL int LoadULT (struct cpifaceSessionAPI_t *cpifaceSession, struct gmd
 					{
 						case 0x0:
 							if (data[f])
+							{
 								putcmd(&cp, cmdArpeggio, data[f]);
+							}
 							break;
 						case 0x1:
 							if (data[f])
+							{
 								putcmd(&cp, cmdPitchSlideUp, data[f]);
+							}
 							break;
 						case 0x2:
 							if (data[f])
+							{
 								putcmd(&cp, cmdPitchSlideDown, data[f]);
+							}
 							break;
 						case 0x3:
 							putcmd(&cp, cmdPitchSlideToNote, data[f]);
@@ -497,12 +511,16 @@ OCP_INTERNAL int LoadULT (struct cpifaceSessionAPI_t *cpifaceSession, struct gmd
 						case 0xA:
 							/* can not slide both up and down */
 							if ((data[f]&0x0F)&&(data[f]&0xF0))
+							{
 								data[f]=0;
-
+							}
 							if (data[f]&0xF0)
+							{
 								putcmd(&cp, cmdVolSlideUp, (data[f]>>4) << 2);
-							else if (data[f]&0x0F)
+							} else if (data[f]&0x0F)
+							{
 								putcmd(&cp, cmdVolSlideDown, (data[f]&0xF) << 2);
+							}
 							break;
 						case 0xB: /* BALANCE, handled further up */
 							break;
@@ -512,26 +530,36 @@ OCP_INTERNAL int LoadULT (struct cpifaceSessionAPI_t *cpifaceSession, struct gmd
 							break;
 						case 0x1E:
 							if (data[f])
+							{
 								putcmd(&cp, cmdRowPitchSlideUp, data[f]<<4);
+							}
 							break;
 						case 0x2E:
 							if (data[f])
+							{
 								putcmd(&cp, cmdRowPitchSlideDown, data[f]<<4);
+							}
 							break;
 						case 0x8e:
 							/* PATTERN DELAY, handled further down */
 							break;
 						case 0x9E:
 							if (data[f])
+							{
 								putcmd(&cp, cmdRetrig, data[f]);
+							}
 							break;
 						case 0xAE:
 							if (data[f])
+							{
 								putcmd(&cp, cmdRowVolSlideUp, data[f] << 2);
+							}
 							break;
 						case 0xBE:
 							if (data[f])
+							{
 								putcmd(&cp, cmdRowVolSlideDown, data[f] << 2);
+							}
 							break;
 						case 0xCE:
 							putcmd(&cp, cmdNoteCut, data[f]);
@@ -547,6 +575,12 @@ OCP_INTERNAL int LoadULT (struct cpifaceSessionAPI_t *cpifaceSession, struct gmd
 				}
 				if (cp!=(tp+2))
 				{
+					if (0)
+					{
+channel_fill_failed:
+						cpifaceSession->cpiDebug (cpifaceSession, "[GMD/ULT] warning: Pattern %d, row %d contains artificially excessive amounts of entries\n", t, row);
+					}
+
 					tp[0]=row;
 					tp[1]=cp-tp-2;
 					tp=cp;
@@ -567,7 +601,9 @@ OCP_INTERNAL int LoadULT (struct cpifaceSessionAPI_t *cpifaceSession, struct gmd
 			}
 		}
 	}
+#undef putcmd
 
+#define putcmd(a,b,c)	do { if (putcmd (a,b,c, cpmax)) goto global_fill_failed; } while(0)
 	for (t=0; t<=patn; t++)
 	{
 		uint8_t *tp=r.temptrack;
@@ -580,6 +616,7 @@ OCP_INTERNAL int LoadULT (struct cpifaceSessionAPI_t *cpifaceSession, struct gmd
 		for (row=0; row<64; row++)
 		{
 			uint8_t *cp=tp+2;
+			uint8_t *cpmax=cp+255;
 
 			for (q=0; q<m->channum; q++)
 			{
@@ -609,13 +646,19 @@ OCP_INTERNAL int LoadULT (struct cpifaceSessionAPI_t *cpifaceSession, struct gmd
 					{
 						case 0xD:
 							if (data[f]>=0x64)
+							{
 								data[f]=0;
+							}
 							putcmd(&cp, cmdBreak, (data[f]&0xF)+(data[f]>>4)*10);
 							break;
 						case 0xE:
 							if ((data[f] & 0xf0) == 0x80)
+							{
 								if (data[f] & 0x0f)
+								{
 									putcmd(&cp, cmdPatDelay, data[f] & 0x0f);
+								}
+							}
 							break;
 						case 0xF:
 							if (data[f])
@@ -634,6 +677,12 @@ OCP_INTERNAL int LoadULT (struct cpifaceSessionAPI_t *cpifaceSession, struct gmd
 
 			if (cp!=(tp+2))
 			{
+				if (0)
+				{
+global_fill_failed:
+					cpifaceSession->cpiDebug (cpifaceSession, "[GMD/S3M] warning: Pattern %d, row %d contains artificially excessive amounts of global commands\n", t, row);
+				}
+
 				tp[0]=row;
 				tp[1]=cp-tp-2;
 				tp=cp;
@@ -653,6 +702,7 @@ OCP_INTERNAL int LoadULT (struct cpifaceSessionAPI_t *cpifaceSession, struct gmd
 			memcpy(trk->ptr, r.temptrack, len);
 		}
 	}
+#undef putcmd
 	FreeResources(&r);
 
 	for (i=0; i<m->instnum; i++)
