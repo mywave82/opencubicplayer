@@ -39,10 +39,15 @@
 #include "gmdplay.h"
 #include "stuff/err.h"
 
-static inline void putcmd(uint8_t **p, uint8_t c, uint8_t d)
+static inline int putcmd(uint8_t **p, uint8_t c, uint8_t d, const uint8_t *maxfill)
 {
+	if ((maxfill-*p) < 2)
+	{
+		return 1;
+	}
 	*(*p)++=c;
 	*(*p)++=d;
+	return 0;
 }
 
 OCP_INTERNAL int LoadS3M (struct cpifaceSessionAPI_t *cpifaceSession, struct gmdmodule *m, struct ocpfilehandle_t *file)
@@ -338,7 +343,29 @@ OCP_INTERNAL int LoadS3M (struct cpifaceSessionAPI_t *cpifaceSession, struct gmd
 #endif
 		return errAllocMem;
 	}
-	if (!(temptrack=malloc(sizeof(uint8_t)*5000))) /* a full-blown pattern with maxed out channels and globals can fill 4224 bytes */
+	temptrack = malloc (sizeof(uint8_t)*64*(2+255));
+	/* Max usage:
+	 *
+	 * Normal channel in a pattern:
+	 *    Initial Pan adds 2 bytes for the first row
+	 *    Initial VibratoSetWave adds 2 bytes for the first row
+	 *    Initial PitchVibratoSetWave adds 2 bytes for the first row
+	 *    64 rows * (2 for row start + 6 for note/ins/vol/pan/delay +                 2 for PanSurround + 2*2 other commands) = 640 bytes
+	 *    64 rows * (2 for row start + 5 for ----/ins/vol/pan/delay + 2 for NoteCut + 2 for PanSurround + 2*2 other commands) = 703 bytes
+	 *    Grand total: 709 bytes
+	 *
+	 * Global commands in a pattern:
+	 *    Initial speed adds 2 bytes for first row
+	 *    Initial tempo adds 2 bytes for first row
+	 *    Initial global volume adds 2 bytes for first row
+	 *    64 rows * (2 for row start + 32 channels * (4 bytes for two global commands)) = 8320 bytes
+	 *    Grand total: 8326 bytes
+	 *
+	 * But due to how S3M encode the pattern data, it is possible to artificially
+	 * create multiple entries reusing the same row/channel coordinate, so
+	 * instead we put the limit on how much data we can fill into a row.
+	 */
+	if (!temptrack)
 	{
 #ifdef S3M_LOAD_DEBUG
 		cpifaceSession->cpiDebug (cpifaceSession, "[GMD/S3M] Out of mem #3\n");
@@ -356,6 +383,7 @@ OCP_INTERNAL int LoadS3M (struct cpifaceSessionAPI_t *cpifaceSession, struct gmd
 		uint8_t *tp;
 		uint8_t *bp;
 		uint8_t *cp;
+		uint8_t *cpmax;
 		uint8_t row;
 		struct gmdtrack *trk;
 		uint16_t len;
@@ -396,9 +424,11 @@ OCP_INTERNAL int LoadS3M (struct cpifaceSessionAPI_t *cpifaceSession, struct gmd
 
 			tp=temptrack;
 			cp=tp+2;
+			cpmax=cp+255;
 
 			bp=buffer;
 
+#define putcmd(a,b,c)	do { if (putcmd (a,b,c, cpmax)) goto channel_fill_failed; } while(0)
 			while (row<64)
 			{
 				int16_t nte;
@@ -423,10 +453,16 @@ OCP_INTERNAL int LoadS3M (struct cpifaceSessionAPI_t *cpifaceSession, struct gmd
 
 					if (cp!=(tp+2))
 					{
+						if (0)
+						{
+channel_fill_failed:
+							cpifaceSession->cpiDebug (cpifaceSession, "[GMD/S3M] warning: Pattern %d, row %d contains artificially excessive amounts of entries\n", t, row);
+						}
 						tp[0]=row;
 						tp[1]=cp-tp-2;
 						tp=cp;
 						cp=tp+2;
+						cpmax=cp+255;
 					}
 					row++;
 					continue;
@@ -499,6 +535,7 @@ OCP_INTERNAL int LoadS3M (struct cpifaceSessionAPI_t *cpifaceSession, struct gmd
 
 				if ((ins!=-1)||(nte!=-1)||(vol!=-1)||(pan!=-1))
 				{
+					if ((cpmax - cp) < 6) goto channel_fill_failed;
 					uint8_t *act=cp;
 					*cp++=cmdPlayNote;
 					if (ins!=-1)
@@ -537,35 +574,47 @@ OCP_INTERNAL int LoadS3M (struct cpifaceSessionAPI_t *cpifaceSession, struct gmd
 				{
 					case 0x04:
 						if (!data)
+						{
 							putcmd(&cp, cmdSpecial, cmdContMixVolSlide);
-						else if (((data & 0xF0) == 0xF0) && (data & 0x0F)) /* fine-slide */
+						} else if (((data & 0xF0) == 0xF0) && (data & 0x0F)) /* fine-slide */
+						{
 							putcmd(&cp, cmdRowVolSlideDown, (data & 0x0F)<<2);
-						else if (((data & 0x0F) == 0x0F) && (data & 0xF0))
+						} else if (((data & 0x0F) == 0x0F) && (data & 0xF0))
+						{
 							putcmd(&cp, cmdRowVolSlideUp, (data & 0xF0)>>2);
-						else if (data&0x0F)
-							putcmd(&cp, cmdVolSlideDown, (data&0x0F)<<2);
-						else
+						} else if (data&0x0F)
+						{
+							putcmd(&cp, cmdVolSlideDown, (data & 0x0F)<<2);
+						} else {
 							putcmd(&cp, cmdVolSlideUp, (data & 0xF0)>>2);
+						}
 						break;
 					case 0x05:
-						if (!data)
+						if (!data) {
 							putcmd(&cp, cmdSpecial, cmdContMixPitchSlideDown);
-						else if (data<0xE0)
+						} else if (data<0xE0)
+						{
 							putcmd(&cp, cmdPitchSlideDown, data);
-						else if (data<0xF0)
+						} else if (data<0xF0)
+						{
 							putcmd(&cp, cmdRowPitchSlideDown, (data&0xF)<<2);
-						else
+						} else {
 							putcmd(&cp, cmdRowPitchSlideDown, (data&0xF)<<4);
+						}
 						break;
 					case 0x06:
 						if (!data)
+						{
 							putcmd(&cp, cmdSpecial, cmdContMixPitchSlideUp);
-						else if (data<0xE0)
+						} else if (data<0xE0)
+						{
 							putcmd(&cp, cmdPitchSlideUp, data);
-						else if (data<0xF0)
+						} else if (data<0xF0)
+						{
 							putcmd(&cp, cmdRowPitchSlideUp, (data&0xF)<<2);
-						else
+						} else {
 							putcmd(&cp, cmdRowPitchSlideUp, (data&0xF)<<4);
+						}
 						break;
 					case 0x07:
 						putcmd(&cp, cmdPitchSlideToNote, data);
@@ -581,26 +630,39 @@ OCP_INTERNAL int LoadS3M (struct cpifaceSessionAPI_t *cpifaceSession, struct gmd
 						break;
 					case 0x0B:
 						putcmd(&cp, cmdPitchVibrato, 0);
-						if (!data)
+						if (!data) {
 							putcmd(&cp, cmdSpecial, cmdContVolSlide);
+						}
 						if ((data&0x0F)&&(data&0xF0))
+						{
 							data=0;
+						}
 						if (data&0xF0)
+						{
 							putcmd(&cp, cmdVolSlideUp, (data>>4)<<2);
-						else if (data&0x0F)
-								putcmd(&cp, cmdVolSlideDown, (data&0xF)<<2);
+						} else if (data&0x0F)
+						{
+							putcmd(&cp, cmdVolSlideDown, (data&0xF)<<2);
+						}
 						break;
 					case 0x0C:
 						putcmd(&cp, cmdPitchSlideToNote, 0);
 						if (!data)
+						{
 							putcmd(&cp, cmdSpecial, cmdContVolSlide);
-						if ((data&0x0F)&&(data&0xF0))
+						}
+						if ((data&0x0F)&&(data&0xF0)) {
 							data=0;
+						}
 						if (data&0xF0)
+						{
 							putcmd(&cp, cmdVolSlideUp, (data>>4)<<2);
-						else
+						} else {
 							if (data&0x0F)
+							{
 								putcmd(&cp, cmdVolSlideDown, (data&0xF)<<2);
+							}
+						}
 						break;
 					case 0x0F:
 						putcmd(&cp, cmdOffset, data);
@@ -648,7 +710,7 @@ OCP_INTERNAL int LoadS3M (struct cpifaceSessionAPI_t *cpifaceSession, struct gmd
 						break;
 				}
 			}
-
+#undef putcmd
 			trk=&m->tracks[t*(m->channum+1)+j];
 			len=tp-temptrack;
 
@@ -674,18 +736,27 @@ OCP_INTERNAL int LoadS3M (struct cpifaceSessionAPI_t *cpifaceSession, struct gmd
 		tp=temptrack;
 		bp=buffer;
 		cp=tp+2;
+		cpmax=cp+255;
+
+#define putcmd(a,b,c)	do { if (putcmd (a,b,c, cpmax)) goto global_fill_failed; } while(0)
+
+		row=0;
 
 		if (t==orders[0])
 		{
 			if (hdr.it!=6)
+			{
 				putcmd(&cp, cmdTempo, hdr.it);
+			}
 			if (hdr.is!=125)
+			{
 				putcmd(&cp, cmdSpeed, hdr.is);
+			}
 			if (hdr.gv!=0x40)
+			{
 				putcmd(&cp, cmdGlobVol, hdr.gv*4);
+			}
 		}
-
-		row=0;
 		while (row<64)
 		{
 			uint8_t command=0;
@@ -697,10 +768,17 @@ OCP_INTERNAL int LoadS3M (struct cpifaceSessionAPI_t *cpifaceSession, struct gmd
 			{
 				if (cp!=(tp+2))
 				{
+					if (0)
+					{
+global_fill_failed:
+						cpifaceSession->cpiDebug (cpifaceSession, "[GMD/S3M] warning: Pattern %d, row %d contains artificially excessive amounts of global commands\n", t, row);
+					}
+
 					tp[0]=row;
 					tp[1]=cp-tp-2;
 					tp=cp;
 					cp=tp+2;
+					cpmax=cp+255;
 				}
 				row++;
 				continue;
@@ -725,11 +803,15 @@ OCP_INTERNAL int LoadS3M (struct cpifaceSessionAPI_t *cpifaceSession, struct gmd
 			{
 				case 0x01:
 					if (data)
+					{
 						putcmd(&cp, cmdTempo, data);
+					}
 					break;
 				case 0x02:
 					if (data<m->ordnum)
+					{
 						putcmd(&cp, cmdGoto, data);
+					}
 					break;
 				case 0x03:
 					if (data>=0x64)
@@ -747,13 +829,17 @@ OCP_INTERNAL int LoadS3M (struct cpifaceSessionAPI_t *cpifaceSession, struct gmd
 							break;
 						case 0xE:
 							if (data)
+							{
 								putcmd(&cp, cmdPatDelay, data);
+							}
 							break;
 					}
 					break;
 				case 0x14:
 					if (data>=0x20)
+					{
 						putcmd(&cp, cmdSpeed, data);
+					}
 					break;
 				case 0x16:
 					data=(data>0x3F)?0xFF:(data<<2);
@@ -761,6 +847,8 @@ OCP_INTERNAL int LoadS3M (struct cpifaceSessionAPI_t *cpifaceSession, struct gmd
 					break;
 			}
 		}
+
+#undef putcmd
 
 		trk=&m->tracks[t*(m->channum+1)+m->channum];
 		len=tp-temptrack;
