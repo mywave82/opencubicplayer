@@ -35,10 +35,15 @@
 #include "gmdplay.h"
 #include "stuff/err.h"
 
-static inline void putcmd(uint8_t **p, uint8_t c, uint8_t d)
+static inline int putcmd(uint8_t **p, uint8_t c, uint8_t d, const uint8_t *maxfill)
 {
+	if ((maxfill-*p) < 2)
+	{
+		return 1;
+	}
 	*(*p)++=c;
 	*(*p)++=d;
+	return 0;
 }
 
 OCP_INTERNAL int Load669 (struct cpifaceSessionAPI_t *cpifaceSession, struct gmdmodule *m, struct ocpfilehandle_t *file)
@@ -225,7 +230,7 @@ OCP_INTERNAL int Load669 (struct cpifaceSessionAPI_t *cpifaceSession, struct gmd
 	if (!buffer)
 		return errAllocMem;
 
-	temptrack=malloc(sizeof(uint8_t)*2000);
+	temptrack=malloc(sizeof(uint8_t)*64*(2+255));
 	/* Max usage:
 	 *
 	 * Normal channel in a pattern:
@@ -251,7 +256,9 @@ OCP_INTERNAL int Load669 (struct cpifaceSessionAPI_t *cpifaceSession, struct gmd
 	}
 
 	for (t=0; t<8; t++)
+	{
 		commands[t]=0xFF;
+	}
 
 	for (t=0; t<m->patnum; t++)
 	{
@@ -264,6 +271,7 @@ OCP_INTERNAL int Load669 (struct cpifaceSessionAPI_t *cpifaceSession, struct gmd
 		struct gmdtrack *trk;
 		uint16_t len;
 
+#define putcmd(a,b,c)	do { if (putcmd (a,b,c, cpmax)) goto channel_fill_failed; } while(0)
 		for (j=0; j<8; j++)
 		{
 			uint8_t *bp=buffer+j*3+0x600*hdr.orders[t];
@@ -277,6 +285,7 @@ OCP_INTERNAL int Load669 (struct cpifaceSessionAPI_t *cpifaceSession, struct gmd
 			for (row=0; row<=hdr.patlen[hdr.orders[t]]; row++, bp+=24)
 			{
 				uint8_t *cp=tp+2;
+				uint8_t *cpmax=cp+255;
 
 				int16_t ins=-1;
 				int16_t nte=-1;
@@ -314,6 +323,7 @@ OCP_INTERNAL int Load669 (struct cpifaceSessionAPI_t *cpifaceSession, struct gmd
 
 				if ((bp[0]!=0xFF)||(pan!=-1))
 				{
+					if ((cpmax - cp) < 5) goto channel_fill_failed;
 					uint8_t *act=cp;
 					*cp++=cmdPlayNote;
 					if (ins!=-1)
@@ -359,6 +369,12 @@ OCP_INTERNAL int Load669 (struct cpifaceSessionAPI_t *cpifaceSession, struct gmd
 
 				if (cp!=(tp+2))
 				{
+					if (0)
+					{
+channel_fill_failed:
+						cpifaceSession->cpiDebug (cpifaceSession, "[GMD/669] warning: Pattern %d, row %d contains artificially excessive amounts of entries\n", t, row);
+					}
+
 					tp[0]=row;
 					tp[1]=cp-tp-2;
 					tp=cp;
@@ -382,31 +398,46 @@ OCP_INTERNAL int Load669 (struct cpifaceSessionAPI_t *cpifaceSession, struct gmd
 				memcpy(trk->ptr, temptrack, len);
 			}
 		}
+#undef putcmd
 
 		tp=temptrack;
 		bp=buffer+0x600*hdr.orders[t];
 
+#define putcmd(a,b,c)	do { if (putcmd (a,b,c, cpmax)) goto global_fill_failed; } while(0)
 		for (row=0; row<=hdr.patlen[hdr.orders[t]]; row++)
 		{
 			uint8_t *cp=tp+2;
+			uint8_t *cpmax=cp+255;
 			uint8_t q;
 
 			if (!row)
 			{
 				if (!t)
+				{
 					putcmd(&cp, cmdSpeed, 78);
+				}
 				putcmd(&cp, cmdTempo, hdr.tempo[hdr.orders[t]]);
 			}
 
 			for (q=0; q<8; q++, bp+=3)
 			{
 				if ((bp[2]>>4)==5)
+				{
 					if (bp[2]&0xF)
+					{
 						putcmd(&cp, cmdTempo, bp[2]&0xF);
+					}
+				}
 			}
 
 			if (cp!=(tp+2))
 			{
+				if (0)
+				{
+global_fill_failed:
+					cpifaceSession->cpiDebug (cpifaceSession, "[GMD/S3M] warning: Pattern %d, row %d contains artificially excessive amounts of global commands\n", t, row);
+				}
+
 				tp[0]=row;
 				tp[1]=cp-tp-2;
 				tp=cp;
@@ -432,6 +463,7 @@ OCP_INTERNAL int Load669 (struct cpifaceSessionAPI_t *cpifaceSession, struct gmd
 	}
 	free(buffer);
 	free(temptrack);
+#undef putcmd
 
 	for (i=0; i<m->instnum; i++)
 	{
