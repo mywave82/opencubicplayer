@@ -75,10 +75,15 @@ struct STMPattern
 	uint8_t parameters;
 };
 
-static inline void putcmd(uint8_t **p, uint8_t c, uint8_t d)
+static inline int putcmd(uint8_t **p, uint8_t c, uint8_t d, const uint8_t *maxfill)
 {
+	if ((maxfill-*p) < 2)
+	{
+		return 1;
+	}
 	*(*p)++=c;
 	*(*p)++=d;
+	return 0;
 }
 
 OCP_INTERNAL int LoadSTM (struct cpifaceSessionAPI_t *cpifaceSession, struct gmdmodule *m, struct ocpfilehandle_t *file)
@@ -88,7 +93,7 @@ OCP_INTERNAL int LoadSTM (struct cpifaceSessionAPI_t *cpifaceSession, struct gmd
 	int ordersn;
 	uint32_t smppara[31];
 	struct gmdpattern *pp;
-	uint8_t temptrack[2000];
+	uint8_t *temptrack;
 
 	struct __attribute__((packed))
 	{
@@ -98,6 +103,13 @@ OCP_INTERNAL int LoadSTM (struct cpifaceSessionAPI_t *cpifaceSession, struct gmd
 		uint8_t reserved[13];
 	} hdr;
 
+	temptrack = malloc (sizeof(uint8_t)*64*(2+255));
+	if (!temptrack)
+	{
+		cpifaceSession->cpiDebug (cpifaceSession, "[GMD/STM] Out of mem #6\n");
+		return errAllocMem;
+	}
+
 	mpReset(m);
 
 #ifdef STM_LOAD_DEBUG
@@ -106,12 +118,14 @@ OCP_INTERNAL int LoadSTM (struct cpifaceSessionAPI_t *cpifaceSession, struct gmd
 
 	if (file->read (file, &hdr, sizeof (hdr)) != sizeof (hdr))
 	{
+		free(temptrack);
 		cpifaceSession->cpiDebug (cpifaceSession, "[GMD/STM] reading header failed\n");
 		return errFileRead;
 	}
 
 	if (hdr.type != 2)
 	{
+		free(temptrack);
 		cpifaceSession->cpiDebug (cpifaceSession, "[GMD/STM] Not a module\n");
 		return errFormStruc;
 	}
@@ -126,12 +140,14 @@ OCP_INTERNAL int LoadSTM (struct cpifaceSessionAPI_t *cpifaceSession, struct gmd
 
 	if (hdr.pats>99)
 	{
+		free(temptrack);
 		cpifaceSession->cpiDebug (cpifaceSession, "[GMD/STM] too many patterns\n");
 		return errFormStruc;
 	}
 
 	if (hdr.pats==0)
 	{
+		free(temptrack);
 		cpifaceSession->cpiDebug (cpifaceSession, "[GMD/STM] no patterns\n");
 		return errFormMiss;
 	}
@@ -158,6 +174,7 @@ OCP_INTERNAL int LoadSTM (struct cpifaceSessionAPI_t *cpifaceSession, struct gmd
 
 	if (!mpAllocInstruments(m, m->instnum)||!mpAllocSamples(m, m->sampnum)||!mpAllocModSamples(m, m->modsampnum))
 	{
+		free(temptrack);
 		cpifaceSession->cpiDebug (cpifaceSession, "[GMD/STM] Out of mem #1\n");
 		return errAllocMem;
 	}
@@ -189,6 +206,7 @@ OCP_INTERNAL int LoadSTM (struct cpifaceSessionAPI_t *cpifaceSession, struct gmd
 #endif
 		if (file->read (file, &sins, sizeof (sins)) != sizeof (sins))
 		{
+			free (temptrack);
 			cpifaceSession->cpiDebug (cpifaceSession, "[GMD/STM] Reading instrument %02d/31 header failed\n", i+1);
 			return errFileRead;
 		}
@@ -254,6 +272,7 @@ OCP_INTERNAL int LoadSTM (struct cpifaceSessionAPI_t *cpifaceSession, struct gmd
 #endif
 	if (file->read (file, orders, ordersn) != ordersn)
 	{
+		free (temptrack);
 		cpifaceSession->cpiDebug (cpifaceSession, "[GMD/STM] reading orders failed\n");
 		return errFileRead;
 	}
@@ -283,12 +302,14 @@ OCP_INTERNAL int LoadSTM (struct cpifaceSessionAPI_t *cpifaceSession, struct gmd
 	m->endord = m->ordnum = t2;
 	if (!m->ordnum)
 	{
+		free (temptrack);
 		cpifaceSession->cpiDebug (cpifaceSession, "[GMD/STM] No orders\n");
 		return errFormMiss;
 	}
 
 	if (!mpAllocTracks(m, m->tracknum)||!mpAllocPatterns(m, m->patnum)||!mpAllocOrders(m, m->ordnum))
 	{
+		free (temptrack);
 		cpifaceSession->cpiDebug (cpifaceSession, "[GMD/STM] Out of mem #2\n");
 		return errAllocMem;
 	}
@@ -325,12 +346,15 @@ OCP_INTERNAL int LoadSTM (struct cpifaceSessionAPI_t *cpifaceSession, struct gmd
 		/* we need to load the full-pattern, since we need to have data sorted by [channel][row], not [row][channel] */
 		struct STMPattern pat[64][4];
 
+#define putcmd(a,b,c)	do { if (putcmd (a,b,c, cpmax)) goto channel_fill_failed; } while(0)
+
 		for (row=0; row < 64; row++)
 		{
 			for (j=0; j<4; j++)
 			{
 				if (ocpfilehandle_read_uint8 (file, &pat[row][j].note))
 				{
+					free (temptrack);
 					cpifaceSession->cpiDebug (cpifaceSession, "[GMD/STM] reading pattern data failed\n");
 					return errFileRead;
 				}
@@ -347,18 +371,21 @@ OCP_INTERNAL int LoadSTM (struct cpifaceSessionAPI_t *cpifaceSession, struct gmd
 						uint8_t insvol, volcmd;
 						if (ocpfilehandle_read_uint8 (file, &insvol))
 						{
+							free (temptrack);
 							cpifaceSession->cpiDebug (cpifaceSession, "[GMD/STM] reading pattern data failed\n");
 							return errFileRead;
 						}
 
 						if (ocpfilehandle_read_uint8 (file, &volcmd))
 						{
+							free (temptrack);
 							cpifaceSession->cpiDebug (cpifaceSession, "[GMD/STM] reading pattern data failed\n");
 							return errFileRead;
 						}
 
 						if (ocpfilehandle_read_uint8 (file, &pat[row][j].parameters))
 						{
+							free (temptrack);
 							cpifaceSession->cpiDebug (cpifaceSession, "[GMD/STM] reading pattern data failed\n");
 							return errFileRead;
 						}
@@ -376,10 +403,11 @@ OCP_INTERNAL int LoadSTM (struct cpifaceSessionAPI_t *cpifaceSession, struct gmd
 			//char setorgpan=t==orders[0];
 			struct gmdtrack *trk;
 			uint16_t len;
-			uint8_t *tp, *cp;
+			uint8_t *tp, *cp, *cpmax;
 
 			tp=temptrack;
 			cp=tp+2;
+			cpmax=cp+255;
 
 			for (row = 0; row < 64; row++)
 			{
@@ -417,6 +445,7 @@ OCP_INTERNAL int LoadSTM (struct cpifaceSessionAPI_t *cpifaceSession, struct gmd
 
 				if ((ins!=-1)||(nte!=-1)||(vol!=-1))
 				{
+					if ((cpmax - cp) < 4) goto channel_fill_failed;
 					uint8_t *act=cp;
 					*cp++=cmdPlayNote;
 					if (ins!=-1)
@@ -477,10 +506,17 @@ OCP_INTERNAL int LoadSTM (struct cpifaceSessionAPI_t *cpifaceSession, struct gmd
 
 				if (cp!=(tp+2))
 				{
+					if (0)
+					{
+channel_fill_failed:
+						cpifaceSession->cpiDebug (cpifaceSession, "[GMD/STM] warning: Pattern %d, row %d contains artificially excessive amounts of entries\n", t, row);
+					}
+
 					tp[0]=row;
 					tp[1]=cp-tp-2;
 					tp=cp;
 					cp=tp+2;
+					cpmax=cp+255;
 				}
 			}
 
@@ -495,20 +531,25 @@ OCP_INTERNAL int LoadSTM (struct cpifaceSessionAPI_t *cpifaceSession, struct gmd
 				trk->end=trk->ptr+len;
 				if (!trk->ptr)
 				{
+					free (temptrack);
 					cpifaceSession->cpiDebug (cpifaceSession, "[GMD/STM] Out of mem #3\n");
 					return errAllocMem;
 				}
 				memcpy(trk->ptr, temptrack, len);
 			}
 		}
+#undef putcmd
+
+#define putcmd(a,b,c)	do { if (putcmd (a,b,c, cpmax)) goto global_fill_failed; } while(0)
 
 		do {
-			uint8_t *cp, *tp;
+			uint8_t *cp, *cpmax, *tp;
 			struct gmdtrack *trk;
 			uint16_t len;
 
 			tp=temptrack;
 			cp=tp+2;
+			cpmax=cp+255;
 
 			if (t==orders[0])
 			{
@@ -584,13 +625,21 @@ OCP_INTERNAL int LoadSTM (struct cpifaceSessionAPI_t *cpifaceSession, struct gmd
 
 				if (cp!=(tp+2))
 				{
+					if (0)
+					{
+global_fill_failed:
+						cpifaceSession->cpiDebug (cpifaceSession, "[GMD/STM] warning: Pattern %d, row %d contains artificially excessive amounts of global commands\n", t, row);
+					}
+
 					tp[0]=row;
 					tp[1]=cp-tp-2;
 					tp=cp;
 					cp=tp+2;
+					cpmax=cp+255;
 				}
 			}
 
+#undef putcmd
 			trk=&m->tracks[t*(m->channum+1)+m->channum];
 			len=tp-temptrack;
 
@@ -602,6 +651,7 @@ OCP_INTERNAL int LoadSTM (struct cpifaceSessionAPI_t *cpifaceSession, struct gmd
 				trk->end=trk->ptr+len;
 				if (!trk->ptr)
 				{
+					free (temptrack);
 					cpifaceSession->cpiDebug (cpifaceSession, "[GMD/STM] Out of mem #4\n");
 					return errAllocMem;
 				}
@@ -609,6 +659,9 @@ OCP_INTERNAL int LoadSTM (struct cpifaceSessionAPI_t *cpifaceSession, struct gmd
 			}
 		} while (0);
 	}
+
+	free (temptrack);
+	temptrack = 0;
 
 	for (i=0; i<m->instnum; i++)
 	{
