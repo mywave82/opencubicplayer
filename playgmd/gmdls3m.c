@@ -382,11 +382,13 @@ OCP_INTERNAL int LoadS3M (struct cpifaceSessionAPI_t *cpifaceSession, struct gmd
 		uint16_t j;
 		uint8_t *tp;
 		uint8_t *bp;
+		uint8_t *bpmax;
 		uint8_t *cp;
 		uint8_t *cpmax;
 		uint8_t row;
 		struct gmdtrack *trk;
 		uint16_t len;
+		uint_fast16_t got;
 
 		file->seek_set (file, patpara[t]*16);
 		if (ocpfilehandle_read_uint16_le (file, &patsize))
@@ -408,9 +410,10 @@ OCP_INTERNAL int LoadS3M (struct cpifaceSessionAPI_t *cpifaceSession, struct gmd
 			}
 			buffer=new;
 		}
-		if (file->read (file, buffer, patsize) != patsize)
+		if ((got = file->read (file, buffer, patsize)) != patsize)
 		{
 			cpifaceSession->cpiDebug (cpifaceSession, "[GMD/S3M] warning, read failed #7\n");
+			memset (buffer + got, 0, patsize - got);
 		}
 
 		for (j=0; j<m->channum; j++)
@@ -427,6 +430,7 @@ OCP_INTERNAL int LoadS3M (struct cpifaceSessionAPI_t *cpifaceSession, struct gmd
 			cpmax=cp+255;
 
 			bp=buffer;
+			bpmax=buffer+patsize;
 
 #define putcmd(a,b,c)	do { if (putcmd (a,b,c, cpmax)) goto channel_fill_failed; } while(0)
 			while (row<64)
@@ -439,6 +443,7 @@ OCP_INTERNAL int LoadS3M (struct cpifaceSessionAPI_t *cpifaceSession, struct gmd
 				signed int pan;
 				uint8_t pansrnd;
 
+				if (bp >= bpmax) goto ran_out_of_buffer_channel;
 				uint8_t c=*bp++;
 
 				if (!c)
@@ -491,7 +496,9 @@ channel_fill_failed:
 
 				if (c&0x20)
 				{
+					if (bp >= bpmax) goto ran_out_of_buffer_channel;
 					nte=*bp++;
+					if (bp >= bpmax) goto ran_out_of_buffer_channel;
 					ins=*bp++-1;
 					if (nte<254)
 						nte=(nte>>4)*12+(nte&0x0F)+12;
@@ -505,12 +512,15 @@ channel_fill_failed:
 				}
 				if (c&0x40)
 				{
+					if (bp >= bpmax) goto ran_out_of_buffer_channel;
 					vol=*bp++;
 					vol=(vol>0x3F)?0xFF:(vol<<2);
 				}
 				if (c&0x80)
 				{
+					if (bp >= bpmax) goto ran_out_of_buffer_channel;
 					command=*bp++;
+					if (bp >= bpmax) goto ran_out_of_buffer_channel;
 					data=*bp++;
 				}
 
@@ -711,6 +721,14 @@ channel_fill_failed:
 				}
 			}
 #undef putcmd
+
+			if (0)
+			{
+ran_out_of_buffer_channel:
+				cpifaceSession->cpiDebug (cpifaceSession, "[GMD/S3M] warning: Pattern %d is stored incomplete\n", t);
+			}
+
+
 			trk=&m->tracks[t*(m->channum+1)+j];
 			len=tp-temptrack;
 
@@ -735,6 +753,7 @@ channel_fill_failed:
 
 		tp=temptrack;
 		bp=buffer;
+		bpmax=buffer+patsize;
 		cp=tp+2;
 		cpmax=cp+255;
 
@@ -763,6 +782,7 @@ channel_fill_failed:
 			uint8_t data=0;
 			unsigned int curchan;
 
+			if (bp >= bpmax) goto ran_out_of_buffer_global;
 			uint8_t c=*bp++;
 			if (!c)
 			{
@@ -791,7 +811,9 @@ global_fill_failed:
 				bp++;
 			if (c&0x80)
 			{
+				if (bp >= bpmax) goto ran_out_of_buffer_global;
 				command=*bp++;
+				if (bp >= bpmax) goto ran_out_of_buffer_global;
 				data=*bp++;
 			}
 
@@ -847,8 +869,8 @@ global_fill_failed:
 					break;
 			}
 		}
-
 #undef putcmd
+ran_out_of_buffer_global: /* warning already display via ran_out_of_buffer_channel, which also visits more the data */
 
 		trk=&m->tracks[t*(m->channum+1)+m->channum];
 		len=tp-temptrack;
