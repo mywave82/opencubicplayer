@@ -124,6 +124,22 @@ OCP_INTERNAL int LoadMTM (struct cpifaceSessionAPI_t *cpifaceSession, struct gmd
 	memcpy(m->name, header.name, 20);
 	m->name[20]=0;
 
+	if (header.ordnum>=128)
+	{
+		cpifaceSession->cpiDebug (cpifaceSession, "[GMD/MTM] Too many orders %d, max is 128 in MTM file format\n", header.ordnum + 1);
+		return errFormStruc;
+	}
+	if (!header.channum)
+	{
+		cpifaceSession->cpiDebug (cpifaceSession, "[GMD/MTM] No channels\n");
+		return errFormMiss;
+	}
+	if (header.channum > 32)
+	{
+		cpifaceSession->cpiDebug (cpifaceSession, "[GMD/MTM] Too many channels %d, max is 32 in MTM file format\n", header.channum);
+		return errFormStruc;
+	}
+
 	m->options=0;
 	m->channum=header.channum;
 	m->modsampnum=m->sampnum=m->instnum=header.insnum;
