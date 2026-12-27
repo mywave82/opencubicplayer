@@ -430,9 +430,17 @@ static void PlayGCommand (struct cpifaceSessionAPI_t *cpifaceSession, const uint
 		switch (*cmd++)
 		{
 			case cmdTempo:
+				if (!*cmd)
+				{ /* reject tempo 0 */
+					break;
+				}
 				tempo=*cmd;
 				break;
 			case cmdSpeed:
+				if (!*cmd)
+				{ /* reject speed 0 */
+					break;
+				}
 				speed=*cmd;
 				/* The BPM have these assumptions in a IT file:
 				 *  * a beat has 4 rows
