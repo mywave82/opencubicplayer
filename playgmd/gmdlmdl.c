@@ -341,6 +341,16 @@ OCP_INTERNAL int LoadMDL (struct cpifaceSessionAPI_t *cpifaceSession, struct gmd
 			cpifaceSession->cpiDebug (cpifaceSession, "[GMD/MDL] read() failed #12\n");
 			return errFileRead;
 		}
+		if (!chnn)
+		{
+			cpifaceSession->cpiDebug (cpifaceSession, "[GMD/MDL] no channels\n");
+			return errFileMiss;
+		}
+		if (chnn > 32)
+		{
+			cpifaceSession->cpiDebug (cpifaceSession, "[GMD/MDL] pattern has too many channels %d, maximum allowed in MDL fileformat is 32\n", chnn);
+			return errFormStruc;
+		}
 
 		if (ocpfilehandle_read_uint8 (file, &waste8))
 		{
@@ -355,7 +365,7 @@ OCP_INTERNAL int LoadMDL (struct cpifaceSessionAPI_t *cpifaceSession, struct gmd
 			return errFileRead;
 		}
 		m->patterns[j].name[16]=0;
-		memset(m->patterns[j].tracks, 0, 32*2);
+		memset(m->patterns[j].tracks, 0, 32*sizeof(uint16_t));
 		if (file->read (file, m->patterns[j].tracks, 2 * chnn) != (2 * chnn))
 		{
 			cpifaceSession->cpiDebug (cpifaceSession, "[GMD/MDL] read() failed #15\n");
@@ -965,6 +975,12 @@ global_fill_failed:
 			return errFileRead;
 		}
 		insnum--;
+		if (insnum>=m->instnum)
+		{
+			cpifaceSession->cpiDebug (cpifaceSession, "[GMD/MDL] invalid instrument number\n");
+			FreeResources(&r);
+			return errFormStruc;
+		}
 
 		ip=&m->instruments[insnum];
 
