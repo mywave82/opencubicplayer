@@ -245,16 +245,20 @@ OCP_INTERNAL int LoadDMF (struct cpifaceSessionAPI_t *cpifaceSession, struct gmd
 	if (!memcmp(sig, "CMSG", 4))
 	{
 		uint8_t waste;
-		uint16_t msglen;
-		int16_t t;
-		int16_t i;
+		uint32_t msglen;
+		int t;
+		int i;
 		if (ocpfilehandle_read_uint8 (file, &waste))
 		{
 			cpifaceSession->cpiDebug (cpifaceSession, "[GMD/DMF] warning, read failed #6\n");
 		}
 		msglen=(next-1)/40;
 
-		if (msglen)
+		if (msglen > 10000)
+		{
+			cpifaceSession->cpiDebug (cpifaceSession, "[GMD/DMF] warning, embedded message is more than 10000 lines, ignoring\n");
+			file->seek_set (file, file->getpos (file) + msglen * 40);
+		} else if (msglen)
 		{
 			m->message=malloc(sizeof(char *)*(msglen+1));
 			if (!m->message)
