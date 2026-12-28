@@ -24,8 +24,6 @@
 #define WSIZE 0x8000      /* window size--must be a power of two, and */
                           /*  at least 32K for 15 bit methods.        */
 
-#define DIST_BUFSIZE 0x8000 /* we can look back 15 bits */
-
 typedef int_fast32_t    code_int;
 
 #ifndef MAX_BITS
@@ -55,12 +53,12 @@ struct lzw_handle_t
 	code_int   maxmaxcode;
 	int        n_bits;
 
-	uint16_t tab_prefix[1L<<MAX_BITS];
-	uint8_t  tab_suffix[2L*WSIZE]; // window
+	uint16_t tab_prefix[1L<<MAX_BITS]; // the parent node in the tree (256 first nodes are special, they are the roots
+	uint8_t  tab_suffix[1L<<MAX_BITS]; // window, the character that resides at this code-point
 
 	int     outpos;
 	int	outlen;
-	uint8_t outbuf[DIST_BUFSIZE-1];
+	uint8_t outbuf[1L<<MAX_BITS]; // maximum string a code can produce with 16bit codes is 65536 bytes - when testing so-called zip-bombs
 };
 
 #define LZW_MAGIC  "\037\235"   /* Magic header for lzw files, 1F 9D */

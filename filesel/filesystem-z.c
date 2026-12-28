@@ -60,6 +60,7 @@ struct Z_ocpfilehandle_t
 	uint8_t inputbuffer[INPUTBUFFERSIZE];
 	uint8_t *input_next;
 	int      input_len;
+	int      input_eof;
 
 	struct lzw_handle_t handle;
 	int initialized;
@@ -222,7 +223,6 @@ static int Z_ocpfilehandle_read (struct ocpfilehandle_t *_s, void *dst, int len)
 	struct Z_ocpfilehandle_t *s = (struct Z_ocpfilehandle_t *)_s;
 	int retval = 0;
 	int recall = 0;
-	int eofhit = 0;
 	int eofhit2 = 0;
 
 	/* do we need to reverse? */
@@ -276,39 +276,46 @@ static int Z_ocpfilehandle_read (struct ocpfilehandle_t *_s, void *dst, int len)
 		{
 			s->error = 1;
 			return -1;
-		} if (ret > 0)
+		} else if (ret > 0)
 		{
 			continue;
-		}
-		eofhit2 = eofhit;
-
-		if (!s->input_len)
-		{
-			s->input_next = s->inputbuffer;
-			s->input_len = s->compressedfilehandle->read (s->compressedfilehandle, s->inputbuffer, INPUTBUFFERSIZE);
-			if (s->compressedfilehandle->error (s->compressedfilehandle))
+		} else {
+			if (s->input_eof)
 			{
-				s->error = 1;
-				return -1;
-			}
-			if (!s->input_len)
-			{
-				eofhit = 1;
 				break;
 			}
 		}
+		eofhit2 = s->input_eof;
 
-		if (eofhit)
+		if (!s->input_eof)
 		{
-			unlzw_flush (&s->handle);
-		} else {
-			ret = unlzw_feed (&s->handle, *s->input_next);
-			s->input_next++;
-			s->input_len--;
-			if (ret < 0)
+			if (!s->input_len)
 			{
-				s->error = 1;
-				return -1;
+				s->input_next = s->inputbuffer;
+				s->input_len = s->compressedfilehandle->read (s->compressedfilehandle, s->inputbuffer, INPUTBUFFERSIZE);
+				if (s->compressedfilehandle->error (s->compressedfilehandle))
+				{
+					s->error = 1;
+					return -1;
+				}
+				if (!s->input_len)
+				{
+					s->input_eof = 1;
+				}
+			}
+
+			if (s->input_eof)
+			{
+				unlzw_flush (&s->handle);
+			} else {
+				ret = unlzw_feed (&s->handle, *s->input_next);
+				s->input_next++;
+				s->input_len--;
+				if (ret < 0)
+				{
+					s->error = 1;
+					return -1;
+				}
 			}
 		}
 
@@ -320,7 +327,7 @@ static int Z_ocpfilehandle_read (struct ocpfilehandle_t *_s, void *dst, int len)
 		recall--;
 	}
 
-	if (eofhit && eofhit2 && (s->handle.bufferfill < s->handle.n_bits))
+	if (s->input_eof && eofhit2 && (s->handle.bufferfill < s->handle.n_bits))
 	{
 		uint64_t filesize = s->realpos;
 
