@@ -607,18 +607,20 @@ static void set_state_graphmode (const int fullscreen, int width, int height, co
 				SDL_SetWindowFullscreen (current_window, SDL_WINDOW_FULLSCREEN_DESKTOP);
 			}
 		} else {
+			/* graph modes have a fixed resolution, double them if the user prefers the big font (HiDPI displays). Non-integer scaling would deform the characters */
+			const int scale = (sdl2_CurrentFontWanted == _16x32) ? 2 : 1;
 			if (!current_window)
 			{
 				current_window = SDL_CreateWindow ("Open Cubic Player",
 			                                           SDL_WINDOWPOS_UNDEFINED,
 			                                           SDL_WINDOWPOS_UNDEFINED,
-			                                           width, height,
+			                                           width * scale, height * scale,
 			                                           0);
 			} else {
 				SDL_SetWindowFullscreen (current_window, 0);
 				SDL_SetWindowResizable (current_window, SDL_FALSE);
-				SDL_SetWindowSize (current_window, width, height);
-				if ((width == 320) && (height == 200))
+				SDL_SetWindowSize (current_window, width * scale, height * scale);
+				if ((width * scale == 320) && (height * scale == 200))
 				{ /* Windows atleast really likes to double the horizontal resolution for this one */
 					int resultwidth, resultheight;
 					SDL_GetWindowSize (current_window, &resultwidth, &resultheight);

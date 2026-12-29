@@ -515,16 +515,18 @@ static void set_state_graphmode (const int fullscreen, int width, int height, co
 				SDL_SetWindowFullscreen (current_window, SDL_WINDOW_FULLSCREEN);
 			}
 		} else {
+			/* graph modes have a fixed resolution, double them if the user prefers the big font (HiDPI displays). Non-integer scaling would deform the characters */
+			const int scale = (sdl3_CurrentFontWanted == _16x32) ? 2 : 1;
 			if (!current_window)
 			{
 				current_window = SDL_CreateWindow ("Open Cubic Player",
-			                                           width, height,
+			                                           width * scale, height * scale,
 			                                           0);
 				SDL_StartTextInput (current_window);
 			} else {
 				SDL_SetWindowFullscreen (current_window, 0);
 				SDL_SetWindowResizable (current_window, false);
-				SDL_SetWindowSize (current_window, width, height);
+				SDL_SetWindowSize (current_window, width * scale, height * scale);
 			}
 		}
 	}
