@@ -29,6 +29,8 @@
 #include "filesystem-z.h"
 #include "stuff/framelock.h"
 
+#define ADB_Z_VERSION1 1 // We need a method to detect version 3.5.0 or older; I didn't include the final bytes of the file if stored from Z_ocpfilehandle_read
+
 #ifndef INPUTBUFFERSIZE
 # define INPUTBUFFERSIZE  65536
 #endif
@@ -333,13 +335,14 @@ static int Z_ocpfilehandle_read (struct ocpfilehandle_t *_s, void *dst, int len)
 
 		if ((s->owner->filesize_pending) || (s->owner->uncompressed_filesize != filesize))
 		{
-			uint8_t buffer[8];
+			uint8_t buffer[9];
 			const char *filename = 0;
 			uint64_t compressedfile_size = s->compressedfilehandle->filesize (s->compressedfilehandle);
 
 			s->owner->filesize_pending = 0;
 			s->owner->uncompressed_filesize = filesize;
 
+			buffer[8] = ADB_Z_VERSION1;
 			buffer[7] = filesize >> 56;
 			buffer[6] = filesize >> 48;
 			buffer[5] = filesize >> 40;
@@ -351,8 +354,8 @@ static int Z_ocpfilehandle_read (struct ocpfilehandle_t *_s, void *dst, int len)
 
 			dirdbGetName_internalstr (s->compressedfilehandle->dirdb_ref, &filename);
 
-			DEBUG_PRINT ("[Z filehandle_read EOF] adbMetaAdd(%s, %"PRIu64", Z, [%02x %02x %02x %02x %02x %02x %02x %02x] %"PRIu64"\n", filename, compressedfile_size, buffer[0], buffer[1], buffer[2], buffer[3], buffer[4], buffer[5], buffer[6], buffer[7], filesize);
-			adbMetaAdd (filename, compressedfile_size, "Z", buffer, 8);
+			DEBUG_PRINT ("[Z Z_ocpfilehandle_read EOF] adbMetaAdd(%s, %"PRIu64", Z, [%02x %02x %02x %02x %02x %02x %02x %02x] %"PRIu64"\n", filename, compressedfile_size, buffer[0], buffer[1], buffer[2], buffer[3], buffer[4], buffer[5], buffer[6], buffer[7], filesize);
+			adbMetaAdd (filename, compressedfile_size, "Z", buffer, 9);
 		}
 	}
 
@@ -442,7 +445,7 @@ static uint64_t Z_ocpfile_filesize (struct ocpfile_t *_s)
 	uint8_t *input_next;
 	int      input_len;
 	uint64_t filesize = 0;
-	uint8_t buffer[8];
+	uint8_t buffer[9];
 	int ret; // for zlib
 	const char *filename = 0;
 	int eof = 0;
@@ -469,24 +472,29 @@ static uint64_t Z_ocpfile_filesize (struct ocpfile_t *_s)
 
 		if (!adbMetaGet (filename, compressedfile_size, "Z", &metadata, &metadatasize))
 		{
-			if (metadatasize == 8)
+			if (metadatasize == 9)
 			{
-				s->filesize_pending = 0;
-				s->uncompressed_filesize = ((uint64_t)(metadata[7]) << 56) |
-				                           ((uint64_t)(metadata[6]) << 48) |
-				                           ((uint64_t)(metadata[5]) << 40) |
-				                           ((uint64_t)(metadata[4]) << 32) |
-				                           ((uint64_t)(metadata[3]) << 24) |
-				                           ((uint64_t)(metadata[2]) << 16) |
-				                           ((uint64_t)(metadata[1]) << 8) |
-				                           ((uint64_t)(metadata[0]));
-				free (metadata);
+				if (metadata[8] == ADB_Z_VERSION1)
+				{
+					s->filesize_pending = 0;
+					s->uncompressed_filesize = ((uint64_t)(metadata[7]) << 56) |
+					                           ((uint64_t)(metadata[6]) << 48) |
+					                           ((uint64_t)(metadata[5]) << 40) |
+					                           ((uint64_t)(metadata[4]) << 32) |
+					                           ((uint64_t)(metadata[3]) << 24) |
+					                           ((uint64_t)(metadata[2]) << 16) |
+					                           ((uint64_t)(metadata[1]) << 8) |
+					                           ((uint64_t)(metadata[0]));
+					free (metadata);
 
-				DEBUG_PRINT ("[Z ocpfile_filesize]: got metadatasize=0x%08"PRIu32" %02x %02x %02x %02x %02x %02x %02x %02x => %"PRIu64"\n", metadatasize, metadata[0], metadata[1], metadata[2], metadata[3], metadata[4], metadata[5], metadata[6], metadata[7], s->uncompressed_filesize);
+					DEBUG_PRINT ("[Z ocpfile_filesize]: got metadatasize=0x%08"PRIu32" %02x %02x %02x %02x %02x %02x %02x %02x => %"PRIu64"\n", metadatasize, metadata[0], metadata[1], metadata[2], metadata[3], metadata[4], metadata[5], metadata[6], metadata[7], s->uncompressed_filesize);
 
-				return s->uncompressed_filesize;
+					return s->uncompressed_filesize;
+				} else {
+					DEBUG_PRINT ("[Z ocpfile_filesize]: unexpected metadata-revision: %d\n", metadata[8]);
+				}
 			} else {
-				DEBUG_PRINT ("[Z ocpfile_filesize]: got metadatasize=0x%08"PRIu32", unexpected size\n", metadatasize);
+				DEBUG_PRINT ("[Z ocpfile_filesize]: got metadatasize=0x%08"PRIu32", unexpected size (or tag is from version 3.5.0 or earlier)\n", metadatasize);
 			}
 			free (metadata); /* wrong size???... */
 			metadata = 0;
@@ -594,6 +602,7 @@ static uint64_t Z_ocpfile_filesize (struct ocpfile_t *_s)
 	s->filesize_pending = 0;
 	s->uncompressed_filesize = filesize;
 
+	buffer[8] = ADB_Z_VERSION1;
 	buffer[7] = filesize >> 56;
 	buffer[6] = filesize >> 48;
 	buffer[5] = filesize >> 40;
@@ -611,7 +620,7 @@ static uint64_t Z_ocpfile_filesize (struct ocpfile_t *_s)
 	compressedfile_size = s->compressedfile->filesize (s->compressedfile);
 
 	DEBUG_PRINT ("[Z file_filesize] adbMetaAdd(%s, %"PRIu64", Z, [%02x %02x %02x %02x %02x %02x %02x %02x]\n", filename, compressedfile_size, buffer[0], buffer[1], buffer[2], buffer[3], buffer[4], buffer[5], buffer[6], buffer[7]);
-	adbMetaAdd (filename, compressedfile_size, "Z", buffer, 8);
+	adbMetaAdd (filename, compressedfile_size, "Z", buffer, 9);
 
 	return s->uncompressed_filesize;
 }
@@ -762,21 +771,26 @@ static struct ocpdir_t *Z_check_steal (struct ocpfile_t *s, const uint32_t dirdb
 
 		if (!adbMetaGet (filename, retval->child.compressedfile->filesize (s), "Z", &metadata, &metadatasize))
 		{
-			if (metadatasize == 8)
+			if (metadatasize == 9)
 			{
-				retval->child.filesize_pending = 0;
-				retval->child.uncompressed_filesize = ((uint64_t)(metadata[7]) << 56) |
-				                                      ((uint64_t)(metadata[6]) << 48) |
-				                                      ((uint64_t)(metadata[5]) << 40) |
-				                                      ((uint64_t)(metadata[4]) << 32) |
-				                                      ((uint64_t)(metadata[3]) << 24) |
-				                                      ((uint64_t)(metadata[2]) << 16) |
-				                                      ((uint64_t)(metadata[1]) << 8) |
-				                                      ((uint64_t)(metadata[0]));
+				if (metadata[8] == ADB_Z_VERSION1)
+				{
+					retval->child.filesize_pending = 0;
+					retval->child.uncompressed_filesize = ((uint64_t)(metadata[7]) << 56) |
+									      ((uint64_t)(metadata[6]) << 48) |
+									      ((uint64_t)(metadata[5]) << 40) |
+									      ((uint64_t)(metadata[4]) << 32) |
+									      ((uint64_t)(metadata[3]) << 24) |
+									      ((uint64_t)(metadata[2]) << 16) |
+									      ((uint64_t)(metadata[1]) << 8) |
+									      ((uint64_t)(metadata[0]));
 
-				DEBUG_PRINT ("[Z Z_check_steal]: got metadatasize=0x%08"PRIu32" %02x %02x %02x %02x %02x %02x %02x %02x => %"PRIu64"\n", metadatasize, metadata[0], metadata[1], metadata[2], metadata[3], metadata[4], metadata[5], metadata[6], metadata[7], retval->child.uncompressed_filesize);
+					DEBUG_PRINT ("[Z Z_check_steal]: got metadatasize=0x%08"PRIu32" %02x %02x %02x %02x %02x %02x %02x %02x => %"PRIu64"\n", metadatasize, metadata[0], metadata[1], metadata[2], metadata[3], metadata[4], metadata[5], metadata[6], metadata[7], retval->child.uncompressed_filesize);
+				} else {
+					DEBUG_PRINT ("[Z Z_check_steal]: unexpected metadata-revision: %d\n", metadata[8]);
+				}
 			} else {
-				DEBUG_PRINT ("[Z ocpfile_filesize]: got metadatasize=0x%08"PRIu32", unexpected size\n", metadatasize);
+				DEBUG_PRINT ("[Z Z_check_steal]: got metadatasize=0x%08"PRIu32", unexpected size (or tag is from version 3.5.0 or earlier)\n", metadatasize);
 			}
 			free (metadata);
 			metadata = 0;
