@@ -100,12 +100,9 @@ OCP_INTERNAL int xmpLoadMXM (struct cpifaceSessionAPI_t *cpifaceSession, struct 
 		uint32_t patofs[256];
 	} mxmhead;
 
-
 	unsigned int i,j;
 
-	uint32_t guspos8 = 0;
-	uint32_t guspos16;
-	uint32_t guspos[128*16+1];
+	uint32_t guspos[128*16];
 	struct LoadMXMResources r;
 
 	r.smps = 0;
@@ -141,9 +138,81 @@ OCP_INTERNAL int xmpLoadMXM (struct cpifaceSessionAPI_t *cpifaceSession, struct 
 	mxmhead.sampstart = uint32_little (mxmhead.sampstart);
 	mxmhead.samples8  = uint32_little (mxmhead.samples8);
 	mxmhead.samples16 = uint32_little (mxmhead.samples16);
-	guspos16 = mxmhead.samples8;
 	mxmhead.lowpitch  = int32_little (mxmhead.lowpitch);
 	mxmhead.highpitch = int32_little (mxmhead.highpitch);
+
+	if (!mxmhead.ordnum)
+	{
+		cpifaceSession->cpiDebug (cpifaceSession, "[XM/MXM] no orders\n");
+		return errFormMiss;
+	}
+
+	if (!mxmhead.ordnum)
+	{
+		cpifaceSession->cpiDebug (cpifaceSession, "[XM/MXM] no orders\n");
+		return errFormMiss;
+	}
+
+	if (mxmhead.ordnum > 256)
+	{
+		cpifaceSession->cpiDebug (cpifaceSession, "[XM/MXM] too many orders\n");
+		return errFormMiss;
+	}
+
+	if (!mxmhead.channum)
+	{
+		cpifaceSession->cpiDebug (cpifaceSession, "[XM/MXM] no channels\n");
+		return errFormMiss;
+	}
+
+	if (mxmhead.channum > 32)
+	{
+		cpifaceSession->cpiDebug (cpifaceSession, "[XM/MXM] too many channels\n");
+		return errFormMiss;
+	}
+
+	if (mxmhead.patnum > 255)
+	{
+		cpifaceSession->cpiDebug (cpifaceSession, "[XM/MXM] too many patterns\n");
+		return errFormMiss;
+	}
+
+	if (!mxmhead.insnum)
+	{
+		cpifaceSession->cpiDebug (cpifaceSession, "[XM/MXM] no instruments\n");
+		return errFormMiss;
+	}
+
+	if (mxmhead.insnum > 128)
+	{
+		cpifaceSession->cpiDebug (cpifaceSession, "[XM/MXM] too many instruments\n");
+		return errFormMiss;
+	}
+
+
+	if (!(mxmhead.samples8 | mxmhead.samples16))
+	{
+		cpifaceSession->cpiDebug (cpifaceSession, "[XM/MXM] no sample data\n");
+		return errFormStruc;
+	}
+
+	if (mxmhead.samples8 & 0x0f)
+	{
+		cpifaceSession->cpiDebug (cpifaceSession, "[XM/MXM] number of 8-bit samples is not 16 byte aligned\n");
+		return errFormStruc;
+	}
+
+	if (mxmhead.samples16 & 0x07)
+	{
+		cpifaceSession->cpiDebug (cpifaceSession, "[XM/MXM] number of 16-bit samples is not 16 byte aligned\n");
+		return errFormStruc;
+	}
+
+	if ((mxmhead.samples8 > 1024*1024) || (mxmhead.samples16 > 512*1024) || ((mxmhead.samples8 + mxmhead.samples16*2) > (1024 * 1024)))
+	{
+		cpifaceSession->cpiDebug (cpifaceSession, "[XM/MXM] more than 1M of samples requested\n");
+		return errFormStruc;
+	}
 
 	for (i=0;i<128;i++)
 		mxmhead.insofs[i] = uint32_little (mxmhead.insofs[i]);
@@ -237,12 +306,27 @@ OCP_INTERNAL int xmpLoadMXM (struct cpifaceSessionAPI_t *cpifaceSession, struct 
 		r.msmps[i]=0;
 		*/
 
+		memset (&mxmins, 0, sizeof (mxmins));
 		if (file->read (file, &mxmins, sizeof(mxmins)) != sizeof(mxmins))
 		{
 			cpifaceSession->cpiDebug (cpifaceSession, "[XM/MXM] warning, read failed #1\n");
 		}
 		mxmins.sampnum = uint32_little (mxmins.sampnum);
 		mxmins.volfade = uint16_little (mxmins.volfade);
+
+		if (!mxmins.sampnum)
+		{
+			cpifaceSession->cpiDebug (cpifaceSession, "[XM/MXM] error, no samples for instrument %d\n", i + 1);
+			FreeResources (&r, m);
+			return errFormMiss;
+		}
+		if (mxmins.sampnum > 16)
+		{
+			cpifaceSession->cpiDebug (cpifaceSession, "[XM/MXM] error, too many samples %d for instrument %d\n", mxmins.sampnum, i + 1);
+			FreeResources (&r, m);
+			return errFormStruc;
+		}
+
 		/* venv[] and penv[] hold 12 points, the XM loader truncates the same way */
 		if (mxmins.vnum>12)
 		{
@@ -384,34 +468,46 @@ OCP_INTERNAL int xmpLoadMXM (struct cpifaceSessionAPI_t *cpifaceSession, struct 
 		{
 			struct __attribute__((packed))
 			{
-				uint32_t gusloopstart;
-				uint32_t gusloopend;
+				uint8_t sampstart[3];
+				uint8_t gusloopstart[3];
+				uint8_t gusloopend[3];
 				uint8_t gusmode;
 				uint8_t vol;
 				uint8_t pan;
 				uint16_t relpitch;
-				uint16_t offsindex;
-				uint8_t res[1];
+				uint8_t res[2];
 			} mxmsamp;
 			uint8_t bit16, sloop, sbidi;
 			struct xmpsample *sp=&r.msmps[i][j];
 			struct sampleinfo *sip=&r.smps[i][j];
+			uint32_t sampstart, gusloopstart, gusloopend;
 
 			uint32_t l;
 
+			memset (&mxmsamp, 0, sizeof (mxmsamp));
 			if (file->read (file, &mxmsamp, sizeof(mxmsamp)) != sizeof(mxmsamp))
 			{
 				cpifaceSession->cpiDebug (cpifaceSession, "[XM/MXM] warning, read failed #2\n");
 			}
 
-			mxmsamp.gusloopstart = uint32_little (mxmsamp.gusloopstart);
-			mxmsamp.gusloopend = uint32_little (mxmsamp.gusloopend);
+			sampstart = mxmsamp.sampstart[0] | ((uint32_t)(mxmsamp.sampstart[1])<<8) | ((uint32_t)(mxmsamp.sampstart[2])<<16);
+			gusloopstart = mxmsamp.gusloopstart[0] | ((uint32_t)(mxmsamp.gusloopstart[1])<<8) | ((uint32_t)(mxmsamp.gusloopstart[2])<<16);
+			gusloopend = mxmsamp.gusloopend[0] | ((uint32_t)(mxmsamp.gusloopend[1])<<8) | ((uint32_t)(mxmsamp.gusloopend[2])<<16);
+
 			mxmsamp.relpitch = uint16_little (mxmsamp.relpitch);
-			mxmsamp.offsindex = uint16_little (mxmsamp.offsindex);
 
 			bit16=!!(mxmsamp.gusmode&0x04);
 			sloop=!!(mxmsamp.gusmode&0x08);
 			sbidi=!!(mxmsamp.gusmode&0x18);
+
+#if 0
+			if (bit16)
+			{ /* unquirk GUS 16-bit DMA */
+				sampstart    = ((sampstart    & 0xc0000) >> 1) | (sampstart    & 0x1ffff);
+				gusloopstart = ((gusloopstart & 0xc0000) >> 1) | (gusloopstart & 0x1ffff);
+				gusloopend   = ((gusloopend   & 0xc0000) >> 1) | (gusloopend   & 0x1ffff);
+			}
+#endif
 
 			snprintf (sp->name, sizeof (sp->name), "sample %02d", m->nsampi+1);
 			sp->name[22]=0;
@@ -431,31 +527,29 @@ OCP_INTERNAL int xmpLoadMXM (struct cpifaceSessionAPI_t *cpifaceSession, struct 
 			sp->panenv=env[1].env?(2*i+1):0xFFFF;
 			sp->pchenv=0xFFFF;
 
-			if (mxmsamp.gusloopstart>mxmsamp.gusloopend)
-				mxmsamp.gusloopstart=mxmsamp.gusloopend;
-
+			guspos[m->nsampi] = sampstart;
+			if (gusloopstart < sampstart)
+			{
+				gusloopstart = sampstart;
+			}
+			if (gusloopend < sampstart)
+			{
+				gusloopend = sampstart;
+			}
+			gusloopstart -= sampstart;
+			gusloopend -= sampstart;
 /*
 			if (bit16)
 			{
-				mxmsamp.gusloopstart>>=1;
-				mxmsamp.gusloopend>>=1;
+				gusloopstart>>=1;
+				gusloopend>>=1;
 			}
 */
-
-			if (bit16)
-			{
-				guspos[m->nsampi]=guspos16;
-				guspos16 += mxmsamp.gusloopend << 1;
-			} else {
-				guspos[m->nsampi]=guspos8;
-				guspos8 += mxmsamp.gusloopend;
-			}
-
-			sip->length=mxmsamp.gusloopend;
-			sip->loopstart=mxmsamp.gusloopstart;
-			sip->loopend=mxmsamp.gusloopend+1;
+			sip->length=gusloopend;
+			sip->loopstart=gusloopstart;
+			sip->loopend=gusloopend+1;
 			sip->samprate=8363;
-			sip->type=(bit16?mcpSamp16Bit:0)|(sloop?mcpSampLoop:0)|(sbidi?mcpSampBiDi:0)|(deltasamps?mcpSampDelta:0);
+			sip->type=(bit16?mcpSamp16Bit:0)|(sloop?mcpSampLoop:0)|(sbidi?mcpSampBiDi:0);
 
 			l=sip->length<<(!!(sip->type&mcpSamp16Bit));
 			if (!l)
@@ -511,9 +605,15 @@ OCP_INTERNAL int xmpLoadMXM (struct cpifaceSessionAPI_t *cpifaceSession, struct 
 
 		if (ocpfilehandle_read_uint32_le (file, &patrows))
 		{
-			cpifaceSession->cpiDebug (cpifaceSession, "[XM/MXM] warning, read failed #3\n");
+			cpifaceSession->cpiDebug (cpifaceSession, "[XM/MXM] error, read failed #3\n");
+			return errFormMiss;
 		}
 
+		if (!patrows)
+		{
+			cpifaceSession->cpiDebug (cpifaceSession, "[XM/MXM] no pattern rows\n");
+			return errFormMiss;
+		}
 		m->patlens[i]=patrows;
 		m->patterns[i]=malloc(sizeof(uint8_t)*patrows*mxmhead.channum*5);
 		if (!m->patterns[i])
@@ -568,10 +668,29 @@ OCP_INTERNAL int xmpLoadMXM (struct cpifaceSessionAPI_t *cpifaceSession, struct 
 		int8_t *gusmem = malloc(sizeof(int8_t)*gsize);
 		//int16_t *gus16 = (int16_t *)(gusmem+mxmhead.samples8);
 		file->seek_set (file, mxmhead.sampstart);
-		if (file->read (file, gusmem, gsize) != gsize)
+		int res;
+		if ((res = file->read (file, gusmem, gsize)) != gsize)
 		{
 			cpifaceSession->cpiDebug (cpifaceSession, "[XM/MXM] warning, read failed #9\n");
+			memset (gusmem + res, 0, gsize - res);
 		}
+
+		if (deltasamps)
+		{
+			int8_t db=0;
+			for (i=0; i<mxmhead.samples8; i++)
+			{
+				gusmem[i] = db += gusmem[i];
+			}
+
+			int16_t *gus16 = (int16_t *)(gusmem+mxmhead.samples8);
+			int16_t dw=0;
+			for (i=0; i<mxmhead.samples16; i++)
+			{
+				gus16[i]=dw+=gus16[i];
+			}
+		}
+
 		for (i=0; i<m->nsampi; i++)
 		{
 			uint32_t actpos=guspos[i];
@@ -579,15 +698,20 @@ OCP_INTERNAL int xmpLoadMXM (struct cpifaceSessionAPI_t *cpifaceSession, struct 
 			if (m->sampleinfos[i].type&mcpSamp16Bit)
 			{
 				len<<=1;
-			} else {
+
+				/* unquirk GUS 16-bit DMA */
+				actpos<<=1;
+				uint32_t poslo=actpos&0x03FFFE;
+				uint32_t poshi=actpos&0x180000;
+				actpos=poslo|(poshi>>1);
 			}
 			if (actpos > gsize)
-			{
+			{	/* should not be reachable */
 				cpifaceSession->cpiDebug (cpifaceSession, "sample #%d has sample that starts outside GUS memorywindow, chopping\n", i);
 				memset (m->sampleinfos[i].ptr, 0, len);
 			} else {
 				if ((len+actpos)>gsize)
-				{
+				{ /* should not be reachable */
 					memset (m->sampleinfos[i].ptr, 0, len);
 					cpifaceSession->cpiDebug (cpifaceSession, "sample #%d has sample that goes outside GUS memorywindow, chopping\n", i);
 					len = gsize-actpos;
